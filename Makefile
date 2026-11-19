@@ -2,7 +2,7 @@
 KAFKA_TOPICS = docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092
 APP_PORT = 8501
 
-.PHONY: env kafka-up kafka-down test live-probe live replay stream app tunnel clean-data profile download history gaps gates baseline offroute compact
+.PHONY: env kafka-up kafka-down test live-probe live replay stream app tunnel clean-data profile download history gaps gates baseline train offroute compact
 
 env:
 	uv sync
@@ -67,6 +67,10 @@ gates:
 # Score the forecast baselines on the test block (needs make gates).
 baseline:
 	uv run python -m pipeline.baseline_job
+
+# Train the forecast model, score it against the baselines on the test block, and save it (needs make gates).
+train:
+	uv run python -m pipeline.train_job
 
 # Learn ship lanes from the training days and flag off-route reports on the test days.
 offroute:

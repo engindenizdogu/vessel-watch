@@ -5,12 +5,16 @@ forecast have a value. The seasonal-naive forecasts need the bin a week or a day
 a block can never be scored for the weekly one.
 """
 
-from datetime import date
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
 
+import joblib
 import numpy as np
 import pandas as pd
+from sklearn.ensemble import HistGradientBoostingRegressor
 
-from pipeline.features import lagged
+from pipeline.features import forecast_features, lagged, target_series
 
 WEEK_H, DAY_H = 168, 24
 
@@ -48,3 +52,44 @@ def score(y: pd.Series, forecasts: dict[str, pd.Series], test_start: date) -> pd
         err = (f - y)[shared]
         rows.append({"forecast": name, "MAE": err.abs().mean(), "RMSE": np.sqrt((err**2).mean()), "bins": int(shared.sum())})
     return pd.DataFrame(rows)
+
+
+def fit_model(X: pd.DataFrame, y: pd.Series, params: dict[str, Any]) -> HistGradientBoostingRegressor:
+    """Gradient-boosted trees with a Poisson loss (the target is a small count) on the bins where `y` is known.
+    Missing features are allowed; early stopping is off so the fit does not depend on a random validation split."""
+    known = y.notna().to_numpy()
+    model = HistGradientBoostingRegressor(loss="poisson", early_stopping=False, random_state=0, **params)
+    return model.fit(X[known], y[known])
+
+
+def predict(model: HistGradientBoostingRegressor, X: pd.DataFrame) -> pd.Series:
+    """The model's forecast for every row of `X`."""
+    return pd.Series(model.predict(X), index=X.index)
+
+
+def latest_model(folder: Path, bin_hours: int) -> dict[str, Any] | None:
+    """The newest model saved by `make train` for `bin_hours` bins (the file name carries the UTC version);
+    None if there is none."""
+    files = sorted(Path(folder).glob(f"forecast_{bin_hours}h_*.joblib"))
+    return joblib.load(files[-1]) | {"file": files[-1].name} if files else None
+
+
+def forecast_window(saved: dict[str, Any], hourly: pd.DataFrame, origin: datetime, past_hours: int) -> pd.DataFrame:
+    """Forecast and actual counts per bin, from `past_hours` before `origin` to the saved model's horizon after
+    it, for the model's target, from an hourly table (`make gates` layout). Only bins before `origin`'s bin are
+    known; each forecast uses only bins a horizon or more before it, so a past bin's forecast is the one that
+    would have been made a day earlier. Columns: bin, forecast, actual (NaN if unknown), future."""
+    b, horizon = saved["bin_hours"], saved["horizon_hours"]
+    start = pd.Timestamp(origin).floor(f"{b}h")
+    bins = pd.date_range(start - pd.Timedelta(hours=past_hours), start + pd.Timedelta(hours=horizon - b), freq=f"{b}h")
+    if hourly.empty:
+        y = pd.Series(dtype=float, index=pd.DatetimeIndex([]))
+    else:
+        y = target_series(hourly, saved["target"], b, saved["max_outage_minutes"])
+    y = y[y.index < start]  # a replay's table also holds the hours after its clock
+    full = y.reindex(y.index.union(bins))
+    X = forecast_features(full, b, horizon)[saved["features"]]
+    return pd.DataFrame({
+        "bin": bins, "forecast": predict(saved["model"], X).reindex(bins).to_numpy(),
+        "actual": full.reindex(bins).to_numpy(), "future": bins >= start,
+    })

@@ -57,7 +57,7 @@ def main() -> None:
         start = time.monotonic()
         with tempfile.TemporaryDirectory(dir=raw_dir) as tmp:  # removed even if a step fails
             csv_path = Path(tmp) / f"AIS_{day:%Y_%m_%d}.csv"
-            download_day(file_url(cfg["noaa"]["file_url"], day), csv_path)
+            download_day(file_url(cfg["noaa"]["file_url"], day), csv_path, cfg["noaa"])
             clean_csvs(spark, cfg, [str(csv_path)])
         print(f"{day} ({i}/{len(todo)}): done in {time.monotonic() - start:.0f} s")
 

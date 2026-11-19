@@ -1,10 +1,13 @@
-from datetime import date
+from datetime import date, datetime
 
 import numpy as np
+import pytest
 import pandas as pd
 
-from models.forecast import baselines, score, time_of_day_mean
-from pipeline.features import lagged, target_series
+import joblib
+
+from models.forecast import baselines, fit_model, forecast_window, latest_model, predict, score, time_of_day_mean
+from pipeline.features import forecast_features, lagged, target_series, window_mean
 
 TARGET = {"gate": "sea_entrance", "direction": "in", "groups": ["cargo", "tanker"]}
 
@@ -59,3 +62,82 @@ def test_time_of_day_mean_uses_training_bins_only():
     y = pd.Series([1.0, 3.0, 100.0], index=index)
     train = np.array([True, True, False])
     assert time_of_day_mean(y, train).tolist() == [2.0, 2.0, 2.0]
+
+
+def test_window_mean_ends_before_the_bin_and_skips_holes():
+    index = pd.date_range("2024-08-01", periods=24 * 3, freq="h")
+    y = pd.Series(np.arange(len(index), dtype=float), index=index)
+    m = window_mean(y, 1, 24, 24)
+    assert m["2024-08-03 00:00"] == np.mean(np.arange(0, 24))  # Aug 1, ending 24 h before Aug 3
+    assert np.isnan(m["2024-08-02 05:00"])  # the window would start before the data
+    holes = y.drop(index[:20])  # only 4 of the 24 window bins known: under half
+    assert np.isnan(window_mean(holes, 1, 24, 24)["2024-08-03 00:00"])
+
+
+@pytest.mark.parametrize("bin_hours", [1, 3])
+def test_features_only_use_data_from_before_the_horizon(bin_hours):
+    index = pd.date_range("2024-08-01", periods=24 * 14 // bin_hours, freq=f"{bin_hours}h")
+    rng = np.random.default_rng(0)
+    y = pd.Series(rng.poisson(1.0, len(index)).astype(float), index=index)
+    t = pd.Timestamp("2024-08-12 06:00")
+    changed = y.copy()
+    changed[changed.index > t - pd.Timedelta(hours=24)] = 99.0  # every bin starting less than 24 h before t
+    before, after = forecast_features(y, bin_hours, 24).loc[t], forecast_features(changed, bin_hours, 24).loc[t]
+    pd.testing.assert_series_equal(before, after)
+    assert before.notna().all()  # 11 days of history: every feature is known
+
+
+def test_horizon_longer_than_a_week_is_refused():
+    y = pd.Series([1.0], index=pd.to_datetime(["2024-08-01"]))
+    with pytest.raises(ValueError):
+        forecast_features(y, 1, 169)
+
+
+def test_model_learns_the_time_of_day_pattern_and_skips_missing_targets():
+    index = pd.date_range("2024-07-01", periods=24 * 42, freq="h")
+    rng = np.random.default_rng(1)
+    rate = np.where(index.hour < 12, 0.2, 2.0)
+    y = pd.Series(rng.poisson(rate).astype(float), index=index)
+    y.iloc[::50] = np.nan
+    X = forecast_features(y, 1, 24)
+    model = fit_model(X, y, {"max_iter": 50})
+    forecast = predict(model, X)
+    assert forecast.notna().all() and (forecast > 0).all()  # Poisson: positive, even where features are missing
+    assert forecast[index.hour < 12].mean() < 0.5 < 1.5 < forecast[index.hour >= 12].mean()
+
+
+def saved_model(y: pd.Series, bin_hours: int) -> dict:
+    X = forecast_features(y, bin_hours, 24)
+    return {"model": fit_model(X, y, {"max_iter": 20}), "features": list(X.columns), "bin_hours": bin_hours,
+            "horizon_hours": 24, "target": TARGET, "max_outage_minutes": 10}
+
+
+def test_forecast_window_ignores_everything_from_its_bin_on():
+    days = [f"2024-07-{d:02d}" for d in range(1, 16)]
+    rng = np.random.default_rng(2)
+    hours = pd.date_range("2024-07-01", periods=24 * 15, freq="h")
+    counts = {(str(h), "cargo"): int(n) for h, n in zip(hours, rng.poisson(1.0, len(hours)))}
+    table = hourly_table(days, counts)
+    saved = saved_model(target_series(table, TARGET, 3, 10), 3)
+    origin = datetime(2024, 7, 12, 13, 30)  # in the 12:00 bin
+    window = forecast_window(saved, table, origin, 24)
+    assert window["bin"].iloc[0] == pd.Timestamp("2024-07-11 12:00") and len(window) == 16
+    assert window["future"].tolist() == [False] * 8 + [True] * 8
+    assert window.loc[window["future"], "actual"].isna().all() and window.loc[~window["future"], "actual"].notna().all()
+    later = table.assign(crossings=np.where(table["hour"] >= pd.Timestamp("2024-07-12 12:00"), 50, table["crossings"]))
+    pd.testing.assert_frame_equal(window, forecast_window(saved, later, origin, 24))
+
+
+def test_forecast_window_without_data_still_forecasts_from_the_calendar():
+    index = pd.date_range("2024-07-01", periods=24 * 14, freq="h")
+    saved = saved_model(pd.Series(np.random.default_rng(3).poisson(1.0, len(index)).astype(float), index=index), 1)
+    window = forecast_window(saved, pd.DataFrame(), datetime(2026, 11, 19, 15), 24)
+    assert len(window) == 48 and window["forecast"].notna().all() and window["actual"].isna().all()
+
+
+def test_latest_model_takes_the_newest_version(tmp_path):
+    for version in ["20261119T100000Z", "20261120T090000Z"]:
+        joblib.dump({"version": version}, tmp_path / f"forecast_3h_{version}.joblib")
+    joblib.dump({"version": "other bins"}, tmp_path / "forecast_1h_20261121T000000Z.joblib")
+    assert latest_model(tmp_path, 3)["version"] == "20261120T090000Z"
+    assert latest_model(tmp_path, 6) is None

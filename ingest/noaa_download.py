@@ -21,14 +21,56 @@ def file_url(pattern: str, day: date) -> str:
     return pattern.format(year=day.year, month=day.month, day=day.day)
 
 
-def download_day(url: str, csv_path: Path) -> None:
-    """Download one daily zip and unpack its single CSV to `csv_path`."""
-    zip_path = csv_path.with_suffix(".zip.part")
-    with requests.get(url, stream=True, timeout=60) as resp:
+class SlowDownload(Exception):
+    """The connection fell below the configured speed floor."""
+
+
+def _fetch(url: str, path: Path, offset: int, min_bytes_per_s: float, window_s: float) -> int:
+    """Write `url` to `path` from byte `offset` on; return the file's total size in bytes.
+
+    Raises SlowDownload when fewer than `min_bytes_per_s` arrive on average over `window_s` seconds.
+    """
+    headers = {"Range": f"bytes={offset}-"} if offset else {}
+    with requests.get(url, headers=headers, stream=True, timeout=60) as resp:
         resp.raise_for_status()
-        with open(zip_path, "wb") as f:
-            for chunk in resp.iter_content(chunk_size=1 << 20):
+        resumed = resp.status_code == 206  # a plain 200 means the server sent the whole file again
+        total = int(resp.headers["Content-Range"].split("/")[-1] if resumed else resp.headers["Content-Length"])
+        with open(path, "ab" if resumed else "wb") as f:
+            window_start, window_bytes = time.monotonic(), 0
+            for chunk in resp.iter_content(chunk_size=1 << 18):
                 f.write(chunk)
+                window_bytes += len(chunk)
+                elapsed = time.monotonic() - window_start
+                if elapsed >= window_s:
+                    if window_bytes / elapsed < min_bytes_per_s:
+                        raise SlowDownload(f"slow connection ({window_bytes / elapsed / 1e6:.2f} MB/s)")
+                    window_start, window_bytes = time.monotonic(), 0
+    return total
+
+
+def download_day(url: str, csv_path: Path, noaa: dict) -> None:
+    """Download one daily zip and unpack its single CSV to `csv_path`.
+
+    A connection slower than `noaa.min_mb_per_s` (or one that drops) is closed and the download resumes from
+    the last byte written, up to `noaa.max_reconnects` times.
+    """
+    zip_path = csv_path.with_suffix(".zip.part")
+    zip_path.unlink(missing_ok=True)
+    total = None
+    for _ in range(noaa["max_reconnects"] + 1):
+        have = zip_path.stat().st_size if zip_path.exists() else 0
+        if total is not None and have == total:
+            break
+        try:
+            total = _fetch(url, zip_path, have, noaa["min_mb_per_s"] * 1e6, noaa["speed_window_s"])
+        except (SlowDownload, requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as e:
+            have = zip_path.stat().st_size if zip_path.exists() else 0
+            print(f"  {e}; reconnecting at {have / 1e6:,.0f} MB" + (f" of {total / 1e6:,.0f}" if total else ""))
+            continue
+        if zip_path.stat().st_size == total:
+            break
+    else:
+        raise RuntimeError(f"{url}: incomplete after {noaa['max_reconnects']} reconnects")
 
     tmp_csv = csv_path.with_suffix(".csv.part")
     with zipfile.ZipFile(zip_path) as zf:
@@ -60,7 +102,7 @@ def main() -> None:
         else:
             url = file_url(cfg["noaa"]["file_url"], day)
             start = time.monotonic()
-            download_day(url, csv_path)
+            download_day(url, csv_path, cfg["noaa"])
             size_mb = csv_path.stat().st_size / 1e6
             print(f"{day}: {size_mb:,.0f} MB in {time.monotonic() - start:.0f} s")
         day += timedelta(days=1)

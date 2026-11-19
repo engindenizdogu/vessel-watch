@@ -2,7 +2,7 @@
 
 How to run the live side of the project (Kafka, the live producer, the streaming job, and the dashboard) on one Azure VM with a stable HTTPS address. Batch jobs and training stay on the laptop.
 
-The demo runs at https://vessel-watch.northcentralus.cloudapp.azure.com (first deployed Nov 12, 2026, on a Standard_B2s VM in North Central US). Steps 1 to 6 were run once for that deployment and corrected from what happened; step 7 (memory check) is still open.
+The demo runs at https://vessel-watch.northcentralus.cloudapp.azure.com (first deployed Nov 12, 2026, on a Standard_B2s VM in North Central US). Steps 1 to 6 were run once for that deployment and corrected from what happened; step 7 (memory check) read 2.7 GB used, 1.1 GB available, and 0.3 GB of swap shortly after a restart on Nov 12, and is to be repeated after a day of running.
 
 Throughout, replace `HOST` with the VM's DNS name, `LABEL.REGION.cloudapp.azure.com`, and `USER` in `ssh` and `rsync` commands with your login name on the VM.
 
@@ -173,7 +173,7 @@ ps -eo rss,comm --sort=-rss | head -5      # memory in KB per process
 ps -eo args | grep -o -- '-Xmx[0-9a-zA-Z]*'  # heap limits in effect: expect 1536m (Spark) and 512m (Kafka)
 ```
 
-B2s is enough if "available" in `free -h` stays above a few hundred MB and swap use stays near zero. If not, resize to B2ms (8 GB) in the portal under the VM's Size page; it only needs a restart.
+B2s is enough if "available" in `free -h` stays above about 500 MB and the server is not actively swapping (`vmstat 5 3`: the `si` and `so` columns at or near 0; some swap in use is normal). If not, resize to B2ms (8 GB) in the portal under the VM's Size page; it only needs a restart.
 
 For reference, the laptop measurement on Nov 11, before the memory caps, was about 3.5 GB in total: Spark 1.9 GB, Kafka 1.1 GB, the dashboard 0.2 GB. The caps are Kafka's 512 MB heap in `docker-compose.yml` and `stream.driver_memory` in `config.yaml`.
 
@@ -181,6 +181,10 @@ For reference, the laptop measurement on Nov 11, before the memory caps, was abo
 
 - **Update the code:** `git pull` in `~/vessel-watch`, then `sudo systemctl restart vessel-stream vessel-app`. Restart `vessel-live` too if the producer changed, and run `make env` first if dependencies changed.
 - **New batch outputs** (lanes, shutdown spots, more NOAA days): rerun the `rsync` from step 4, then restart `vessel-stream` so it reads the new lanes.
+- **Stream keeps restarting with "offset was changed ... some data may have been missed":** Kafka's stored messages are gone (the volume was removed, or an old compose file kept them in the container), so the stream's checkpoints point at offsets that no longer exist. Stop `vessel-stream`, run `rm -rf data/checkpoints data/serving data/live/incoming/_spark_metadata` in `~/vessel-watch`, and start it again. Serving goes with the checkpoints because Spark skips batches an output's old `_spark_metadata` already lists; the live history files in `data/live/incoming/` and `data/live/history/` are kept. Happened once, on Nov 12, when the server moved from the week 2 code to week 3.
+- **Stream stopped for more than a week** (Kafka keeps 7 days): since Nov 19 the stream no longer stops on checkpoint offsets that Kafka has deleted (`failOnDataLoss` is off); it logs "Some data may be lost. Recovering from the earliest offset" and carries on from the oldest message kept. The case above (offsets reset by a lost volume) has not been tested with this setting; clear the checkpoints as described if it recurs.
+- **Never run `docker compose down -v`** on the server: `-v` deletes the Kafka volume and causes the case above.
+- **Stop and start:** `sudo systemctl stop vessel-stream` (or `vessel-live`, `vessel-app`), and `start` or `restart` the same way. Kafka's service only launches the container, and always shows `active (exited)`: stop Kafka with `sudo docker compose stop` in `~/vessel-watch`, bring it back with `sudo systemctl restart vessel-kafka` (`start` does nothing on a unit that is already active), and check it with `sudo docker ps`. `systemctl status 'vessel-*'` lists only active units, so a stopped service is simply missing from it. Stopped services start again on boot; `sudo systemctl disable --now vessel-NAME` keeps one off.
 - **Logs:** `sudo journalctl -u vessel-stream -n 100` (or `vessel-live`, `vessel-app`, `caddy`).
 - **One live producer at a time.** Stop `make live` on the laptop while the server runs it; AISStream allows about three connections per account.
 - **Credit.** B2s costs about $30 a month from the $100 student credit, plus a few dollars for the disk and the public IP. Stopping the VM in the portal (status "deallocated") pauses the compute charge.

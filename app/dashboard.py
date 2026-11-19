@@ -2,7 +2,14 @@
 
 import streamlit as st
 
+from pipeline.config import load_config
+
 st.set_page_config(page_title="Vessel Watch", layout="wide")
+# Wide layout for the map row, capped and centered so text and tables keep the same margin on both sides.
+st.html(f"""<style>[data-testid="stMainBlockContainer"] {{
+    max-width: {load_config()["dashboard"]["page_max_width_px"]}px; margin: 0 auto;
+    padding-left: 2rem; padding-right: 2rem;
+}}</style>""")
 live = st.Page("live.py", title="Live", icon=":material/sensors:", default=True)
 history = st.Page("history.py", title="History", icon=":material/history:")
 dictionary = st.Page("dictionary.py", title="Data Dictionary", icon=":material/menu_book:")

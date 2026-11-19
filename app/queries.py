@@ -98,3 +98,20 @@ def vessels_per_hour(glob: str, start: datetime, end: datetime) -> pd.DataFrame:
         """,
         [start.date(), end.date(), start, end],
     )
+
+
+def read_window(folder: Path, column: str, start: datetime, end: datetime, days_before: int = 0) -> pd.DataFrame:
+    """Rows of a `date=`-partitioned serving folder with `column` in (`start`, `end`] (naive UTC), reading the
+    partitions from `days_before` days before `start` (rows filed under an earlier date, such as gaps filed by
+    their last report); empty if no Parquet exists yet."""
+    try:
+        return _query(
+            f"""
+            select * exclude (date)
+            from read_parquet('{parquet_glob(folder)}', hive_partitioning = true, union_by_name = true)
+            where date between ? and ? and {column} > ? and {column} <= ?
+            """,
+            [start.date() - timedelta(days=days_before), end.date(), start, end],
+        )
+    except duckdb.IOException:
+        return pd.DataFrame()

@@ -14,6 +14,7 @@ paths:
   gaps: data/gaps                # signal gaps found in data/clean by the batch gap job
   models: data/models
   shutdown_spots: data/models/shutdown_spots.parquet  # places where AIS is routinely switched off, learned by the gap job
+  forecast_models: data/models/forecast  # versioned forecast model files written by make train
   ship_lanes: data/models/ship_lanes.parquet  # cells where cargo ships and tankers move, learned by the off-route job
   offroute: data/offroute        # off-route reports on the test days (Parquet by date)
   crossings: data/crossings      # one row per gate crossing (Parquet by date)
@@ -51,6 +52,11 @@ signal_gap:
 noaa:
   # Daily zipped CSVs; 2023 and 2024 verified (2025 has no daily point files, see docs/SOURCES.md)
   file_url: https://coast.noaa.gov/htdata/CMSP/AISDataHandler/{year}/AIS_{year}_{month:02d}_{day:02d}.zip
+  # The server sometimes slows a long download to a trickle (about 0.25 MB/s) while new connections get over
+  # 10 MB/s, so a connection slower than this over the window is dropped and the download resumes where it stopped
+  min_mb_per_s: 1.0
+  speed_window_s: 30
+  max_reconnects: 20
 
 # Random sample of NOAA history for `make history`. Days are drawn in blocks of consecutive days so that
 # counts around midnight and the "same hour last week" baseline have the days they need.
@@ -58,7 +64,7 @@ history:
   ranges:                        # days that exist in the archive (checked 2026-11-06, see docs/SOURCES.md)
     - {start: 2023-01-01, end: 2023-12-31}
     - {start: 2024-07-01, end: 2024-12-31}   # 2024 before July 1 returns 404
-  blocks: 4                      # random blocks; raising this keeps the blocks already drawn
+  blocks: 30                     # random blocks; raising this keeps the blocks already drawn
   block_days: 14                 # 7 days of lag history plus 7 days with a "same hour last week" value
   seed: 627                      # fixed so the sample is reproducible
 
@@ -82,6 +88,11 @@ stream:
 dashboard:
   recent_minutes: 15             # vessels shown on the map: last report within this window
   refresh_seconds: 30
+  page_max_width_px: 1200        # content width on every page, centered
+  map_height_px: 600             # live and history maps, beside the page text
+  alert_hours: 24                # live page alert feed: alerts raised within this many hours
+  forecast_bin_hours: 3          # live page forecast chart: which saved model (make train) to show, by bin size
+  forecast_past_hours: 24        # live page forecast chart: also show this many hours before now, forecast vs actual
   timezone: America/New_York     # display only; stored timestamps stay UTC
   history_step_minutes: 5        # history page: time slider step, and how far Play advances per tick
   play_seconds: 1                # history page: seconds between Play ticks
@@ -122,6 +133,13 @@ forecast:
   wider_groups:                  # vessel group sets compared with the target's own groups
     commercial: [cargo, tanker, passenger, tug_tow]
     all: [cargo, tanker, passenger, tug_tow, pleasure_sail, other]
+  horizon_hours: 24              # day-ahead: a bin's features use only bins starting this long before it or earlier
+  model:                         # HistGradientBoostingRegressor, Poisson loss (week 5); fixed, not tuned
+    learning_rate: 0.05
+    max_iter: 200
+    max_leaf_nodes: 15
+    min_samples_leaf: 40
+    l2_regularization: 1.0
 
 # Off-route: a cargo ship or tanker under way where no such ship moved in the training days. Chosen Nov 11 on
 # the test days (74,032 checked reports): 0.21% flagged, 13 ship-days in 15 days; 0.002 deg cells flag 2-8 times

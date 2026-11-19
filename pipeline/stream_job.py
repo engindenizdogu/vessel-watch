@@ -167,6 +167,9 @@ def main() -> None:
         .option("subscribe", cfg["kafka"]["topic_raw"])
         # Live resumes from the earliest message Kafka keeps; replay skips earlier replays still in the topic.
         .option("startingOffsets", "earliest" if live else "latest")
+        # A checkpoint older than Kafka's retention (7 days, e.g. the stream was off for a week) points at deleted
+        # messages: skip to the oldest one kept, with a warning, instead of stopping. Those messages are gone anyway.
+        .option("failOnDataLoss", "false")
         .load()
     )
     positions = parse_raw(kafka_df)
