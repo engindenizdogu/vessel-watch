@@ -6,7 +6,10 @@ import pandas as pd
 
 import joblib
 
-from models.forecast import baselines, fit_model, forecast_window, latest_model, predict, score, time_of_day_mean
+from models.forecast import (
+    baselines, feature_importance, fit_model, forecast_window, latest_model, predict, saved_models, score,
+    time_of_day_mean,
+)
 from pipeline.features import forecast_features, lagged, target_series, window_mean
 
 TARGET = {"gate": "sea_entrance", "direction": "in", "groups": ["cargo", "tanker"]}
@@ -141,3 +144,18 @@ def test_latest_model_takes_the_newest_version(tmp_path):
     joblib.dump({"version": "other bins"}, tmp_path / "forecast_1h_20261121T000000Z.joblib")
     assert latest_model(tmp_path, 3)["version"] == "20261120T090000Z"
     assert latest_model(tmp_path, 6) is None
+
+
+def test_feature_importance_finds_the_feature_that_matters():
+    index = pd.date_range("2024-07-01", periods=24 * 42, freq="h")
+    y = pd.Series(np.random.default_rng(4).poisson(np.where(index.hour < 12, 0.2, 3.0)).astype(float), index=index)
+    X = forecast_features(y, 1, 24)
+    importance = feature_importance(fit_model(X, y, {"max_iter": 50}), X, y, repeats=3)
+    assert importance["feature"].iloc[0] == "hour_of_day" and list(importance.columns) == ["feature", "mae_increase", "std"]
+
+
+def test_saved_models_lists_every_version_newest_first(tmp_path):
+    for name in ["forecast_3h_20261119T100000Z", "forecast_1h_20261120T090000Z", "forecast_3h_20261121T000000Z"]:
+        joblib.dump({"name": name}, tmp_path / f"{name}.joblib")
+    assert [m["file"] for m in saved_models(tmp_path)] == [
+        "forecast_3h_20261121T000000Z.joblib", "forecast_1h_20261120T090000Z.joblib", "forecast_3h_20261119T100000Z.joblib"]

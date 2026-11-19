@@ -10,10 +10,10 @@ from app.charts import for_display, forecast_chart, gate_overlay, spots_switch, 
 from app.focus import (
     follow_panel, follow_track, followed, map_key, scroll_to_map, selectable_table, take_click,
 )
+from app.forecasts import forecast_data, forecast_model
 from app.queries import gate_rates, latest_positions, latest_report_time, load_shutdown_spots, parquet_glob, read_window
-from models.forecast import forecast_window, latest_model
 from pipeline.config import load_config
-from pipeline.gates import live_hourly_table, vessel_group
+from pipeline.gates import vessel_group
 
 cfg = load_config()
 dash = cfg["dashboard"]
@@ -78,42 +78,15 @@ def load_alerts(feed: str, as_of: datetime) -> tuple[pd.DataFrame, pd.DataFrame]
     return gap_alerts(events, minutes, SPOTS, cfg, as_of), offroute_alerts(offroute, cfg, as_of)
 
 
-@st.cache_resource(ttl=3600)
-def forecast_model() -> dict | None:
-    """The newest saved model for the chart's bin size, reloaded hourly so a new `make train` shows up."""
-    return latest_model(cfg["paths"]["forecast_models"], dash["forecast_bin_hours"])
-
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def noaa_hourly() -> pd.DataFrame:
-    return pd.read_parquet(cfg["paths"]["crossings_hourly"])
-
-
-@st.cache_data(ttl=3600, show_spinner="Updating the forecast...")
-def forecast_data(feed: str, origin: datetime) -> tuple[pd.DataFrame, int]:
-    """The chart's window around `origin` (the hour, cached per hour) and how many of the 8 days before it have
-    data: live history for the live feed (crossings found here, with the batch rule), the NOAA table for replay."""
-    saved = forecast_model()
-    # Features reach back a week plus a horizon before each bin, and the chart starts `forecast_past_hours` earlier.
-    start = origin - timedelta(hours=dash["forecast_past_hours"] + saved["horizon_hours"] + 168)
-    if feed == "Live":
-        hourly = live_hourly_table(read_window(cfg["paths"]["live_history"], "ts", start, origin), cfg)
-    else:
-        hourly = noaa_hourly()
-    window = forecast_window(saved, hourly, origin, dash["forecast_past_hours"])
-    days = set(hourly["hour"].dt.date) if not hourly.empty else set()
-    known = sum((origin - timedelta(days=d)).date() in days for d in range(1, 9))
-    return window, known
-
-
 def forecast_section(feed: str, as_of: datetime) -> None:
     """Expected cargo ships and tankers entering from the sea, next 24 hours, beside what came in lately."""
     st.subheader("Arrival forecast")
-    saved = forecast_model()
+    saved = forecast_model(dash["forecast_bin_hours"])
     if saved is None:
         st.info("No forecast model yet: run `make train`.")
         return
-    window, known = forecast_data(feed, pd.Timestamp(as_of).floor("h").to_pydatetime())
+    window, known = forecast_data(feed, pd.Timestamp(as_of).floor("h").to_pydatetime(), dash["forecast_bin_hours"],
+                                  dash["forecast_past_hours"])
     ahead, past = window[window["future"]], window[~window["future"]]
     b, h = saved["bin_hours"], saved["horizon_hours"]
     c1, c2 = st.columns(2)

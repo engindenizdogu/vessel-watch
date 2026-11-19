@@ -11,13 +11,14 @@ st.html(f"""<style>[data-testid="stMainBlockContainer"] {{
     padding-left: 2rem; padding-right: 2rem;
 }}</style>""")
 live = st.Page("live.py", title="Live", icon=":material/sensors:", default=True)
+model = st.Page("model_page.py", title="Models", icon=":material/model_training:")
 history = st.Page("history.py", title="History", icon=":material/history:")
 dictionary = st.Page("dictionary.py", title="Data Dictionary", icon=":material/menu_book:")
-pages = [live, history, dictionary]
+pages = [live, model, history, dictionary]
 current = st.navigation(pages, position="hidden")
 
 # Large page buttons instead of the small header links; the current page is the filled one.
-for col, page in zip(st.columns(len(pages), width=560), pages):
+for col, page in zip(st.columns(len(pages), width=740), pages):
     kind = "primary" if page.title == current.title else "secondary"
     if col.button(page.title, icon=page.icon, type=kind, width="stretch"):
         st.switch_page(page)

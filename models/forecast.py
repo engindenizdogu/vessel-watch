@@ -13,6 +13,7 @@ import joblib
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
+from sklearn.inspection import permutation_importance
 
 from pipeline.features import forecast_features, lagged, target_series
 
@@ -93,3 +94,19 @@ def forecast_window(saved: dict[str, Any], hourly: pd.DataFrame, origin: datetim
         "bin": bins, "forecast": predict(saved["model"], X).reindex(bins).to_numpy(),
         "actual": full.reindex(bins).to_numpy(), "future": bins >= start,
     })
+
+
+def feature_importance(model: HistGradientBoostingRegressor, X: pd.DataFrame, y: pd.Series, repeats: int = 10) -> pd.DataFrame:
+    """How much the model's MAE grows when each feature is shuffled on the bins where `y` is known (permutation
+    importance), most important first: feature, mae_increase, std."""
+    known = y.notna().to_numpy()
+    r = permutation_importance(model, X[known], y[known], scoring="neg_mean_absolute_error", n_repeats=repeats,
+                               random_state=0)
+    return (pd.DataFrame({"feature": X.columns, "mae_increase": r.importances_mean, "std": r.importances_std})
+            .sort_values("mae_increase", ascending=False).reset_index(drop=True))
+
+
+def saved_models(folder: Path) -> list[dict[str, Any]]:
+    """Every model `make train` saved, newest first, with its file name (the version) added."""
+    files = sorted(Path(folder).glob("forecast_*h_*.joblib"), key=lambda f: f.stem.rsplit("_", 1)[-1], reverse=True)
+    return [joblib.load(f) | {"file": f.name} for f in files]

@@ -10,8 +10,10 @@ import streamlit as st
 # One hue (blue) from the dataviz reference ramp: the selected hour is the darker step, the rest recede.
 SELECTED = "#2a78d6"
 OTHER = "#86b6ef"
-# Forecast chart: the forecast is the subject (blue line); actual counts are context, in a neutral gray.
+# Forecast chart: the forecast is the subject (blue line); actual counts are context, in a neutral gray. On the
+# Models page the baseline it is compared with is categorical slot 2 (orange), dashed as a second cue.
 ACTUAL = "#a3a29a"
+BASELINE = "#eb6834"
 # The base map is always Carto's light "Positron" style (no API key), in both page themes, so the map colors are
 # the light-surface steps: categorical slots 1-2 (vessels blue, gates orange), which pass the palette validator.
 # Shutdown spots are neutral gray rings: context, not a category. Alerts are rings in the reserved status
@@ -262,3 +264,50 @@ def forecast_chart(window: pd.DataFrame, tz: str, now: datetime) -> alt.LayerCha
     label = alt.Chart(now_df).mark_text(text="now", align="left", dx=4, dy=-4, baseline="top", color="#898781").encode(
         x=alt.X("t:T", scale=x_scale), y=alt.value(0))
     return alt.layer(bars, line, rule, label).properties(height=260)
+
+
+def test_block_chart(tested: pd.DataFrame, bin_hours: int, tz: str, baseline: str) -> alt.LayerChart:
+    """The test block: actual counts as gray bars per bin, the model's forecast as a blue line, and `baseline` (a
+    column of `tested`, from `make train`) as a dashed orange line. Times in `tz`."""
+    start = pd.Series(pd.DatetimeIndex(tested["bin"]).tz_localize("UTC").tz_convert(tz).tz_localize(None))
+    step = pd.Timedelta(hours=bin_hours)
+    period = start.dt.strftime("%a %b %d, %H:%M") + " to " + (start + step).dt.strftime("%H:%M")
+    base = {"start": start, "end": start + step, "mid": start + step / 2, "period": period}
+    rows = pd.concat([
+        pd.DataFrame(base | {"value": tested["actual"].to_numpy(), "series": "Actual"}),
+        pd.DataFrame(base | {"value": tested["model"].round(2).to_numpy(), "series": "Model"}),
+        pd.DataFrame(base | {"value": tested[baseline].round(2).to_numpy(), "series": "Time-of-day mean"}),
+    ]).dropna(subset=["value"])
+    x_scale = alt.Scale(type="utc")  # local wall-clock values, shown as stored
+    color = alt.Color("series:N", title=None, legend=alt.Legend(orient="top"),
+                      scale=alt.Scale(domain=["Actual", "Model", "Time-of-day mean"], range=[ACTUAL, SELECTED, BASELINE]))
+    tooltip = [alt.Tooltip("period:N", title="Time"), alt.Tooltip("series:N", title="Series"),
+               alt.Tooltip("value:Q", title="Ships", format=".2~f")]
+    chart = alt.Chart(rows)
+    bars = chart.transform_filter(alt.datum.series == "Actual").mark_bar(cornerRadiusTopLeft=2, cornerRadiusTopRight=2).encode(
+        x=alt.X("start:T", scale=x_scale, title=f"Time ({tz.split('/')[-1].replace('_', ' ')})",
+                axis=alt.Axis(format="%b %d", labelAngle=0)),
+        x2="end:T", y=alt.Y("value:Q", title="Cargo ships and tankers entering"), color=color, tooltip=tooltip,
+    )
+    lines = chart.transform_filter(alt.datum.series != "Actual").mark_line(strokeWidth=2).encode(
+        x=alt.X("mid:T", scale=x_scale), y="value:Q", color=color, tooltip=tooltip,
+        strokeDash=alt.StrokeDash("series:N", legend=None, scale=alt.Scale(domain=["Model", "Time-of-day mean"],
+                                                                            range=[[1, 0], [5, 3]])),
+    )
+    return alt.layer(bars, lines).properties(height=280)
+
+
+def importance_chart(importance: pd.DataFrame) -> alt.Chart:
+    """Permutation importance (`feature` labels, `mae_increase`, `std`) as horizontal bars, most important on top."""
+    return (
+        alt.Chart(importance)
+        .mark_bar(color=SELECTED, cornerRadiusTopRight=4, cornerRadiusBottomRight=4)
+        .encode(
+            x=alt.X("mae_increase:Q", title="Increase in MAE when the feature is shuffled"),
+            y=alt.Y("label:N", title=None, sort="-x"),
+            tooltip=[alt.Tooltip("label:N", title="Feature"),
+                     alt.Tooltip("mae_increase:Q", title="MAE increase", format=".3f"),
+                     alt.Tooltip("std:Q", title="Std over 10 shuffles", format=".3f")],
+        )
+        .properties(height=34 * len(importance))
+    )
