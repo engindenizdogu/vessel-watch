@@ -5,6 +5,9 @@ from datetime import datetime, time, timedelta
 import streamlit as st
 
 from app.charts import for_display, gate_overlay, hourly_chart, spots_switch, vessel_map
+from app.focus import (
+    follow_panel, follow_track, followed, map_key, scroll_to_map, selectable_table, take_click,
+)
 from app.queries import (
     available_days, gate_rates, latest_positions, load_shutdown_spots, local_to_utc, parquet_glob, vessels_per_hour,
 )
@@ -21,7 +24,7 @@ GATES = gate_overlay(
     cfg["gates"]["target"]["gate"],
 )
 
-st.title("New York Harbor: History")
+st.title("History")
 days = available_days(cfg["paths"]["clean"])
 if not days:
     st.info("No cleaned NOAA days yet. Run `make history`.")
@@ -33,6 +36,7 @@ playing = st.session_state.get("playing", False)  # sets the fragment's timer; t
 @st.fragment(run_every=dash["play_seconds"] if playing else None)
 def history_page() -> None:
     """Map on the left; description, day, Play, time, and counts on the right; vessels per hour below."""
+    take_click("history", ["vessels"])
     left, right = st.columns([3, 2], gap="large")
     with right:
         st.markdown(
@@ -66,9 +70,16 @@ def history_page() -> None:
                 f"No reports in the {minutes} minutes before {t:%H:%M}. NOAA files are UTC days, so late evening "
                 "in New York needs the next day's file, which may not be in the sample."
             )
+    mmsi, track = followed("history"), None
+    if mmsi is not None:  # its track on the chosen day, up to the chosen time; it moves along while playing
+        track = follow_track(GLOB, mmsi, local_to_utc(day, t, TZ), 24, dash["track_minutes"])
+        with right:
+            follow_panel("history", mmsi, track, TZ, 24)
     shown = for_display(df, TZ) if not df.empty else df
     with left:
-        vessel_map(shown, cfg["harbor_bbox"], SPOTS if map_spots else None, GATES, height=dash["map_height_px"])
+        vessel_map(shown, cfg["harbor_bbox"], SPOTS if map_spots else None, GATES, height=dash["map_height_px"],
+                   track=track, moving_knots=cfg["signal_gap"]["moving_knots"], key=map_key("history"))
+        scroll_to_map("history")
 
     hourly = vessels_per_hour(GLOB, local_to_utc(day, time(0), TZ), local_to_utc(day + timedelta(days=1), time(0), TZ))
     local = hourly["hour"].dt.tz_localize("UTC").dt.tz_convert(TZ)
@@ -78,7 +89,9 @@ def history_page() -> None:
 
     with st.expander("Data", expanded=True):
         if not df.empty:
-            st.dataframe(shown.sort_values("ts", ascending=False), hide_index=True, width="stretch")
+            st.caption("Click a vessel to follow it on the map.")
+            newest = shown.sort_values("ts", ascending=False)
+            selectable_table("history", "vessels", newest, newest["mmsi"])
         st.dataframe(hourly[["period", "vessels"]], hide_index=True)
 
 

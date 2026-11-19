@@ -115,3 +115,19 @@ def read_window(folder: Path, column: str, start: datetime, end: datetime, days_
         )
     except duckdb.IOException:
         return pd.DataFrame()
+
+
+def vessel_track(glob: str, mmsi: int, start: datetime, end: datetime) -> pd.DataFrame:
+    """One vessel's reports with `ts` in (`start`, `end`] (naive UTC), oldest first; empty if none or no Parquet."""
+    try:
+        return _query(
+            f"""
+            select ts, name, lat, lon, sog, cog
+            from read_parquet('{glob}', hive_partitioning = true, union_by_name = true)
+            where date between ? and ? and mmsi = ? and ts > ? and ts <= ?
+            order by ts
+            """,
+            [start.date(), end.date(), mmsi, start, end],
+        )
+    except duckdb.IOException:
+        return pd.DataFrame()

@@ -42,3 +42,30 @@ def offroute_alerts(reports: pd.DataFrame, cfg: dict[str, Any], as_of: datetime)
     alerts = episodes(reports, gap)
     ongoing = alerts["end"] >= pd.Timestamp(as_of) - pd.Timedelta(minutes=gap)
     return alerts.assign(ongoing=ongoing).sort_values("end", ascending=False).reset_index(drop=True)
+
+
+def duration(seconds: float) -> str:
+    """A length of time as text: "45 min", "3 h 05 min", or "2 d 4 h"."""
+    m = int(seconds // 60)
+    if m < 60:
+        return f"{m} min"
+    if m < 24 * 60:
+        return f"{m // 60} h {m % 60:02d} min"
+    return f"{m // 1440} d {m % 1440 // 60} h"
+
+
+def alert_rings(gaps: pd.DataFrame, offroute: pd.DataFrame) -> pd.DataFrame:
+    """Map rings for the alerts still active: silent vessels at their last report, off-route ships at the
+    middle of their off-route stretch."""
+    rings = []
+    g = gaps[gaps["open"]] if not gaps.empty else gaps
+    if not g.empty:  # text columns of an empty frame are not strings, so skip it
+        rings.append(pd.DataFrame({"lat": g["lat"], "lon": g["lon"], "mmsi": g["mmsi"], "tip": "Alert: silent for "
+                                   + g["silent_s"].map(duration) + "\n" + g["name"].fillna("(no name)")
+                                   + "\nMMSI " + g["mmsi"].astype(str) + "\nClick to see its last track"}))
+    o = offroute[offroute["ongoing"]] if not offroute.empty else offroute
+    if not o.empty:
+        rings.append(pd.DataFrame({"lat": o["lat"], "lon": o["lon"], "mmsi": o["mmsi"], "tip": "Alert: off the usual "
+                                   "lanes\n" + o["name"].fillna("(no name)") + "\nMMSI " + o["mmsi"].astype(str)
+                                   + "\nClick to see its route"}))
+    return pd.concat(rings, ignore_index=True) if rings else pd.DataFrame()

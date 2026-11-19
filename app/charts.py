@@ -15,9 +15,40 @@ ACTUAL = "#a3a29a"
 # The base map is always Carto's light "Positron" style (no API key), in both page themes, so the map colors are
 # the light-surface steps: categorical slots 1-2 (vessels blue, gates orange), which pass the palette validator.
 # Shutdown spots are neutral gray rings: context, not a category. Alerts are rings in the reserved status
-# "critical" red (#d03b3b), named in the caption and tooltip.
+# "critical" red (#d03b3b), named in the caption and tooltip. A followed vessel is teal (#199e70, categorical slot
+# 3's darker step, 3:1 contrast on the light map), with a white border like the other vessels. For red-green color
+# blindness it is ΔE 7.2 from the alert red, in the floor band that needs a second cue: the shape (filled marker and
+# line against an empty ring) and the "Following" line beside the map.
 MAP_STYLE = "light"
-MAP_COLORS = {"vessel": [42, 120, 214], "gate": [235, 104, 52], "spot": [110, 110, 110], "alert": [208, 59, 59]}
+MAP_COLORS = {"vessel": [42, 120, 214], "gate": [235, 104, 52], "spot": [110, 110, 110], "alert": [208, 59, 59],
+              "focus": [25, 158, 112]}
+
+
+TRIANGLE = "▲"
+# Font atlas for the triangles: signed distance fields keep edges and outlines sharp at any size; the outline is
+# measured in atlas pixels (of `fontSize`), so it scales with the triangle, and needs `buffer` room around it.
+TRIANGLE_FONT = {"sdf": True, "fontSize": 64, "buffer": 10, "radius": 12, "cutoff": 0.25}
+TRIANGLE_OUTLINE = 7  # atlas pixels: about 1.5 px around the smallest triangles
+
+
+def _triangles(layer_id: str, data: pd.DataFrame | list[dict], fill: list[int], outline: list[int], meters: float,
+               min_px: float, max_px: float) -> pdk.Layer:
+    """Course triangles (rows with lon, lat, angle): a "▲" character per vessel with its own outline, drawn as a
+    signed distance field, so the outline stays crisp and bright when zoomed out (a thin stroke in a shrunk image
+    blurs to gray) and every triangle keeps its border where they overlap. Sized on the ground (`meters`, the
+    font size), within pixel limits. String props need inner quotes: pydeck reads a bare string as a field."""
+    return pdk.Layer(
+        "TextLayer", id=layer_id, data=data, get_position=["lon", "lat"], get_text="glyph", get_angle="angle",
+        get_color=fill + [255], get_size=meters, size_units="'meters'", size_min_pixels=min_px,
+        size_max_pixels=max_px, get_text_anchor="'middle'", get_alignment_baseline="'center'",
+        character_set=f"'{TRIANGLE}'", font_family="'Arial, Helvetica, sans-serif'", font_settings=TRIANGLE_FONT,
+        outline_width=TRIANGLE_OUTLINE, outline_color=outline + [255], pickable=True,
+    )
+
+
+def _moving(sog: pd.Series, cog: pd.Series, knots: float) -> pd.Series:
+    """True where a vessel is under way (`knots` or more) and has a course to point along."""
+    return (sog.astype(float) >= knots).fillna(False) & cog.notna()
 
 
 def for_display(df: pd.DataFrame, tz: str) -> pd.DataFrame:
@@ -60,30 +91,35 @@ def spots_switch(key: str) -> bool:
 
 def vessel_map(
     df: pd.DataFrame, box: dict[str, float], spots: pd.DataFrame | None = None, gates: list[dict] | None = None,
-    alerts: pd.DataFrame | None = None, height: int = 500,
+    alerts: pd.DataFrame | None = None, height: int = 500, track: pd.DataFrame | None = None,
+    moving_knots: float = 1.0, key: str | None = None,
 ) -> None:
-    """Draw the tracked area's outline, labeled gates, shutdown spots as rings, one dot per vessel, and alerts
-    as red rings.
+    """Draw the tracked area's outline, labeled gates, shutdown spots as rings, vessels (triangles along their course
+    when moving at `moving_knots` or more, dots when stopped), alerts as red rings, and a followed vessel's
+    `track` (lat, lon, sog, cog, oldest first) as a line ending at its latest report, with the map centered there.
 
     `df` (from `for_display`), `spots`, and `alerts` (lat, lon, tip) may be empty; the outline is drawn either
-    way so the map always shows the area covered. `gates` come from `gate_overlay`. Hover shows details.
+    way so the map always shows the area covered. `gates` come from `gate_overlay`. Hover shows details. With a
+    `key`, a click selects one object; layers have fixed ids ("vessels-moving", "vessels-stopped", "alerts") so
+    the page can tell what was clicked (`app.focus.take_click`).
     """
     c = MAP_COLORS
     corners = [(box["lon_min"], box["lat_min"]), (box["lon_max"], box["lat_min"]),
                (box["lon_max"], box["lat_max"]), (box["lon_min"], box["lat_max"])]
     layers = [pdk.Layer(
-        "PathLayer", data=[{"path": corners + corners[:1]}], get_path="path",
+        "PathLayer", id="outline", data=[{"path": corners + corners[:1]}], get_path="path",
         get_color=[128, 128, 128, 220], width_min_pixels=2,  # mid gray reads on light and dark base maps
     )]
     gates = gates or []
     if gates:  # the forecast gate in full color and wider; the counted-only gates faded and thinner
         for forecast, alpha, width in [(False, 110, 3), (True, 255, 6)]:
             layers.append(pdk.Layer(
-                "PathLayer", data=[g for g in gates if g["forecast"] == forecast], get_path="path",
+                "PathLayer", id=f"gates-{'forecast' if forecast else 'counted'}",
+                data=[g for g in gates if g["forecast"] == forecast], get_path="path",
                 get_color=c["gate"] + [alpha], width_min_pixels=width, cap_rounded=True, pickable=True,
             ))
         layers.append(pdk.Layer(  # label just above the gate's middle
-            "TextLayer", data=gates, get_position="mid", get_text="label", get_size=13, get_color=[40, 40, 40, 255],
+            "TextLayer", id="gate-labels", data=gates, get_position="mid", get_text="label", get_size=13, get_color=[40, 40, 40, 255],
             get_alignment_baseline="'bottom'", get_pixel_offset=[0, -6], background=True,
             get_background_color=[255, 255, 255, 200],
         ))
@@ -94,7 +130,7 @@ def vessel_map(
             + spots["silences"].astype(str) + " times\nMedian silence " + _text(spots["median_silence_h"].round(1), " h")
         )
         layers.append(pdk.Layer(
-            "ScatterplotLayer", data=spots.assign(tip=tips), get_position=["lon", "lat"], get_radius=110,
+            "ScatterplotLayer", id="spots", data=spots.assign(tip=tips), get_position=["lon", "lat"], get_radius=110,
             radius_min_pixels=5, get_fill_color=c["spot"] + [40], stroked=True, get_line_color=c["spot"] + [230],
             line_width_min_pixels=2, pickable=True,
         ))
@@ -103,32 +139,64 @@ def vessel_map(
             df["name"] + "\nMMSI " + df["mmsi"].astype(str) + "\nSOG " + _text(df["sog"], " kn")
             + "\nCOG " + _text(df["cog"], "°") + "\n" + df["ts"]
         )
+        shown = df.assign(tip=tips)
+        moving = _moving(df["sog"], df["cog"], moving_knots)
+        # Stopped vessels: solid dots with a white ring, like the triangles' border. Both are sized on the ground, so
+        # they grow as the map zooms in, within pixel limits.
         layers.append(pdk.Layer(
-            "ScatterplotLayer", data=df.assign(tip=tips), get_position=["lon", "lat"],
-            get_fill_color=c["vessel"] + [200], get_radius=80, radius_min_pixels=2, pickable=True,
+            "ScatterplotLayer", id="vessels-stopped", data=shown[~moving], get_position=["lon", "lat"],
+            get_fill_color=c["vessel"] + [255], get_radius=60, radius_min_pixels=3, radius_max_pixels=10,
+            stroked=True, get_line_color=[255, 255, 255, 255], line_width_min_pixels=1, pickable=True,
         ))
+        # Icon angles turn counterclockwise; a course is clockwise from north.
+        arrows = shown[moving].assign(glyph=TRIANGLE, angle=-shown.loc[moving, "cog"].astype(float))
+        layers.append(_triangles("vessels-moving", arrows, c["vessel"], [255, 255, 255], meters=200, min_px=14, max_px=52))
     has_alerts = alerts is not None and not alerts.empty
     if has_alerts:  # above the vessel dots, wider than them, so the ring frames the vessel it flags
         layers.append(pdk.Layer(
-            "ScatterplotLayer", data=alerts, get_position=["lon", "lat"], get_radius=250, radius_min_pixels=9,
+            "ScatterplotLayer", id="alerts", data=alerts, get_position=["lon", "lat"], get_radius=250, radius_min_pixels=9,
             filled=False, stroked=True, get_line_color=c["alert"] + [255], line_width_min_pixels=3, pickable=True,
         ))
+    following = track is not None and not track.empty
+    if following:  # on top of everything: the recent track and a large marker at the latest report, teal with white borders
+        last = track.iloc[-1]
+        path = [{"path": track[["lon", "lat"]].to_numpy().tolist()}]
+        for part, color, width in [("outline", [255, 255, 255], 7), ("line", c["focus"], 4)]:  # white underneath as a border
+            layers.append(pdk.Layer("PathLayer", id=f"track-{part}", data=path, get_path="path", get_color=color + [255],
+                                    width_min_pixels=width, joint_rounded=True, cap_rounded=True))
+        name = last["name"] if isinstance(last["name"], str) and last["name"] else "(no name)"
+        here = {"lon": last["lon"], "lat": last["lat"], "tip": f"Following: {name}"}
+        if _moving(track["sog"].tail(1), track["cog"].tail(1), moving_knots).iloc[0]:
+            layers.append(_triangles("followed", [here | {"glyph": TRIANGLE, "angle": -float(last["cog"])}], c["focus"], [255, 255, 255],
+                                     meters=400, min_px=28, max_px=84))
+        else:
+            layers.append(pdk.Layer(
+                "ScatterplotLayer", id="followed", data=[here], get_position=["lon", "lat"], get_radius=120,
+                radius_min_pixels=9,
+                radius_max_pixels=20,
+                get_fill_color=c["focus"] + [255], stroked=True, get_line_color=[255, 255, 255, 255],
+                line_width_min_pixels=2, pickable=True,
+            ))
+        center, zoom = (last["lat"], last["lon"]), 13
+    else:
+        center, zoom = ((box["lat_min"] + box["lat_max"]) / 2, (box["lon_min"] + box["lon_max"]) / 2), 10
     st.pydeck_chart(pdk.Deck(
         layers=layers,
-        initial_view_state=pdk.ViewState(
-            latitude=(box["lat_min"] + box["lat_max"]) / 2,
-            longitude=(box["lon_min"] + box["lon_max"]) / 2,
-            zoom=10,
-        ),
+        initial_view_state=pdk.ViewState(latitude=center[0], longitude=center[1], zoom=zoom),
         tooltip={"text": "{tip}"},
         map_style=MAP_STYLE,
         map_provider="carto",
-    ), height=height)
+    ), height=height, key=key, on_select="rerun" if key else "ignore", selection_mode="single-object")
     spot_note = (
         " Gray rings: shutdown spots, berths where several vessels have switched AIS off for an hour or more "
         "and reappeared in place (learned from the NOAA history), so a vessel going silent there is routine."
         if has_spots else ""
     )
+    follow_note = (" Teal: the vessel you are following, at its latest report, and its recent track."
+                   if following else "")
+    vessel_note = (f" Blue triangles: vessels moving at {moving_knots:g} knot or more, pointing along their course; "
+                   "blue dots: vessels stopped, anchored, or moored." if not df.empty else "")
+    click_note = " Click a vessel or a red ring to follow it." if key else ""
     alert_note = " Red rings: alerts (a vessel gone silent, or a ship off the usual lanes)." if has_alerts else ""
     gate_note = (
         " Orange lines: gates across the harbor's entrances, where vessels are counted in and out. The bold one, "
@@ -137,8 +205,8 @@ def vessel_map(
     )
     st.caption(
         f"Gray outline: the area tracked, New York Harbor and its approaches ({box['lat_min']:.2f} to "
-        f"{box['lat_max']:.2f}° N, {-box['lon_max']:.2f} to {-box['lon_min']:.2f}° W).{gate_note}{spot_note}{alert_note} "
-        "Hover over any of them for details."
+        f"{box['lat_max']:.2f}° N, {-box['lon_max']:.2f} to {-box['lon_min']:.2f}° W).{vessel_note}{follow_note}{gate_note}{spot_note}{alert_note} "
+        f"Hover over any of them for details.{click_note}"
     )
 
 

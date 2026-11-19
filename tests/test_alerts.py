@@ -2,7 +2,7 @@ from datetime import datetime
 
 import pandas as pd
 
-from app.alerts import gap_alerts, offroute_alerts
+from app.alerts import alert_rings, duration, gap_alerts, offroute_alerts
 from app.queries import read_window
 from models.gaps import GAP_COLUMNS
 from pipeline.config import load_config
@@ -73,3 +73,22 @@ def test_read_window_reads_earlier_partitions_only_when_asked(tmp_path):
     assert read_window(tmp_path, "alert_ts", start, AS_OF)["alert_ts"].astype(str).tolist() == ["2024-07-01 11:00:00"]
     assert len(read_window(tmp_path, "alert_ts", start, AS_OF, days_before=1)) == 2
     assert read_window(tmp_path / "missing", "alert_ts", start, AS_OF).empty
+
+
+
+def test_alert_rings_only_for_alerts_still_active():
+    events = pd.DataFrame([gap_event(1, "2024-07-01 09:00", "2024-07-01 10:00")])[GAP_COLUMNS]  # ended
+    gaps = gap_alerts(events, steady_minutes("2024-07-01 00:00", "2024-07-01 11:59"), pd.DataFrame(), CFG, AS_OF)
+    reports = pd.DataFrame({"ts": pd.to_datetime(["2024-07-01 08:00"]), "mmsi": 7, "name": "SHIP", "vessel_type": 80,
+                            "lat": 40.6, "lon": -74.0, "lane_ships": 0})
+    over = offroute_alerts(reports, CFG, AS_OF)
+    assert alert_rings(gaps, over).empty  # nothing open or ongoing: no rings, and no error
+    open_gap = gap_alerts(pd.DataFrame([gap_event(2, "2024-07-01 10:00")])[GAP_COLUMNS],
+                          steady_minutes("2024-07-01 00:00", "2024-07-01 11:59"), pd.DataFrame(), CFG, AS_OF)
+    rings = alert_rings(open_gap, over)
+    assert rings["mmsi"].tolist() == [2]  # a click on the ring follows this vessel
+    assert rings["tip"].tolist() == ["Alert: silent for 2 h 00 min\nEXAMPLE\nMMSI 2\nClick to see its last track"]
+
+
+def test_duration_text():
+    assert [duration(s) for s in [300, 3 * 3600 + 300, 2 * 86400 + 4 * 3600]] == ["5 min", "3 h 05 min", "2 d 4 h"]

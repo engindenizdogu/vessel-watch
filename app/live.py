@@ -5,8 +5,11 @@ from datetime import datetime, time, timedelta, timezone
 import pandas as pd
 import streamlit as st
 
-from app.alerts import gap_alerts, offroute_alerts
+from app.alerts import alert_rings, duration, gap_alerts, offroute_alerts
 from app.charts import for_display, forecast_chart, gate_overlay, spots_switch, vessel_map
+from app.focus import (
+    follow_panel, follow_track, followed, map_key, scroll_to_map, selectable_table, take_click,
+)
 from app.queries import gate_rates, latest_positions, latest_report_time, load_shutdown_spots, parquet_glob, read_window
 from models.forecast import forecast_window, latest_model
 from pipeline.config import load_config
@@ -21,7 +24,7 @@ SPOTS = load_shutdown_spots(cfg["paths"]["shutdown_spots"])
 RATES = gate_rates(cfg["paths"]["crossings_hourly"], cfg["gates"]["target"]["groups"])
 GATES = gate_overlay(cfg["gates"]["lines"], RATES, cfg["gates"]["target"]["gate"])
 
-st.title("New York Harbor: Live Vessel Traffic")
+st.title("Live Vessel Traffic")
 t = cfg["gates"]["target"]
 target = RATES[(RATES["gate"] == t["gate"]) & (RATES["direction"] == t["direction"])]["ships"] if not RATES.empty else []
 PER_DAY = f" (about {target.iloc[0]:.0f} a day in the NOAA history)" if len(target) else ""
@@ -56,16 +59,6 @@ def intro() -> tuple[str, bool]:
     with c2:
         show = spots_switch("live_map_spots")
     return feed, show
-
-
-def duration(seconds: float) -> str:
-    """A length of time as text: "45 min", "3 h 05 min", or "2 d 4 h"."""
-    m = int(seconds // 60)
-    if m < 60:
-        return f"{m} min"
-    if m < 24 * 60:
-        return f"{m // 60} h {m % 60:02d} min"
-    return f"{m // 1440} d {m % 1440 // 60} h"
 
 
 def local(ts: pd.Series) -> pd.Series:
@@ -142,22 +135,6 @@ def forecast_section(feed: str, as_of: datetime) -> None:
     )
 
 
-def alert_rings(gaps: pd.DataFrame, offroute: pd.DataFrame) -> pd.DataFrame:
-    """Map rings for the alerts still active: silent vessels at their last report, off-route ships at the
-    middle of their off-route stretch."""
-    rings = []
-    if not gaps.empty:
-        g = gaps[gaps["open"]]
-        rings.append(pd.DataFrame({"lat": g["lat"], "lon": g["lon"], "tip": "Alert: silent for "
-                                   + g["silent_s"].map(duration) + "\n" + g["name"].fillna("(no name)")
-                                   + "\nMMSI " + g["mmsi"].astype(str)}))
-    if not offroute.empty:
-        o = offroute[offroute["ongoing"]]
-        rings.append(pd.DataFrame({"lat": o["lat"], "lon": o["lon"], "tip": "Alert: off the usual lanes\n"
-                                   + o["name"].fillna("(no name)") + "\nMMSI " + o["mmsi"].astype(str)}))
-    return pd.concat(rings, ignore_index=True) if rings else pd.DataFrame()
-
-
 def group_names(vessel_type: pd.Series) -> pd.Series:
     """AIS type codes as vessel group names ("tug / tow")."""
     return vessel_group(vessel_type, cfg["vessel_groups"]).str.replace("_", " / ")
@@ -219,22 +196,23 @@ def alert_feed(gaps: pd.DataFrame, offroute: pd.DataFrame, show_spots: bool, hid
         if gaps.empty:
             st.caption(f"No signal gaps in the last {hours} hours.{hidden}")
         else:
-            st.caption("Newest alert first. \"Last seen\" is whether the vessel was moving or stopped at its "
-                       f"last report.{hidden}")
-            st.dataframe(gap_table(gaps, show_spots), hide_index=True, width="stretch")
+            st.caption("Newest alert first; click a row to follow the vessel on the map. \"Last seen\" is "
+                       f"whether it was moving or stopped at its last report.{hidden}")
+            selectable_table("live", "gaps", gap_table(gaps, show_spots), gaps["mmsi"])
     with off_tab:
         if offroute.empty:
             st.caption(f"No off-route alerts in the last {hours} hours.")
         else:
-            st.caption("Newest first. Reports of one ship at most "
+            st.caption("Newest first; click a row to follow the ship on the map. Reports of one ship at most "
                        f"{cfg['offroute']['episode_gap_minutes']} minutes apart are one alert.")
-            st.dataframe(offroute_table(offroute), hide_index=True, width="stretch")
+            selectable_table("live", "offroute", offroute_table(offroute), offroute["mmsi"])
 
 
 @st.fragment(run_every=dash["refresh_seconds"])
 def live_page() -> None:
     """Map on the left, description, feed switch, and counts on the right; forecast, alerts, and the vessel
     table below. All in one fragment, so the whole page refreshes together."""
+    take_click("live", ["vessels", "gaps", "offroute"])
     left, right = st.columns([3, 2], gap="large")
     with right:
         feed, map_spots = intro()
@@ -248,7 +226,8 @@ def live_page() -> None:
     if df.empty:
         counts.info(f"No position reports in the last {minutes} minutes. Are {hint} running?")
         with left:
-            vessel_map(df, cfg["harbor_bbox"], SPOTS if map_spots else None, GATES, height=dash["map_height_px"])
+            vessel_map(df, cfg["harbor_bbox"], SPOTS if map_spots else None, GATES, height=dash["map_height_px"],
+                       moving_knots=cfg["signal_gap"]["moving_knots"])
         return
 
     # Sections below the map row, in page order; the alert switch is read before the map draws its rings.
@@ -266,17 +245,26 @@ def live_page() -> None:
     latest = df["ts"].max().tz_localize("UTC").tz_convert(dash["timezone"])
     c2.metric("Latest report", latest.strftime("%H:%M:%S %Z" if feed == "Live" else "%Y-%m-%d %H:%M %Z"))
 
+    mmsi, track = followed("live"), None
+    if mmsi is not None:
+        track = follow_track(glob, mmsi, as_of, dash["alert_hours"], dash["track_minutes"])
+        with counts:
+            follow_panel("live", mmsi, track, dash["timezone"], dash["alert_hours"])
     shown = for_display(df, dash["timezone"])
     with left:
         vessel_map(shown, cfg["harbor_bbox"], SPOTS if map_spots else None, GATES, alert_rings(gaps, offroute),
-                   height=dash["map_height_px"])
+                   height=dash["map_height_px"], track=track,
+                   moving_knots=cfg["signal_gap"]["moving_knots"], key=map_key("live"))
+        scroll_to_map("live")
     with forecast_box:
         forecast_section(feed, as_of)
     with alert_box:
         alert_feed(gaps, offroute, show_spots, hidden_spot_gaps)
     with table_box:
         st.subheader("Vessels on the map")
-        st.dataframe(shown.sort_values("ts", ascending=False), hide_index=True, width="stretch")
+        st.caption("Latest report first; click a row to follow the vessel on the map.")
+        newest = shown.sort_values("ts", ascending=False)
+        selectable_table("live", "vessels", newest, newest["mmsi"])
 
 
 live_page()

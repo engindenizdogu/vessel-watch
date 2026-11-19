@@ -90,6 +90,7 @@ dashboard:
   refresh_seconds: 30
   page_max_width_px: 1200        # content width on every page, centered
   map_height_px: 600             # live and history maps, beside the page text
+  track_minutes: 60              # a followed vessel (row clicked in a table): track shown up to its latest report
   alert_hours: 24                # live page alert feed: alerts raised within this many hours
   forecast_bin_hours: 3          # live page forecast chart: which saved model (make train) to show, by bin size
   forecast_past_hours: 24        # live page forecast chart: also show this many hours before now, forecast vs actual
