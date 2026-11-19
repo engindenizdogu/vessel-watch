@@ -1,6 +1,6 @@
 """Live page: each vessel's latest position from the live feed or a replay (serving Parquet), refreshed on a timer."""
 
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, time, timedelta
 
 import pandas as pd
 import streamlit as st
@@ -64,8 +64,16 @@ def local(ts: pd.Series) -> pd.Series:
     return ts.dt.tz_localize("UTC").dt.tz_convert(dash["timezone"]).dt.strftime("%b %d, %H:%M")
 
 
+@st.cache_data(ttl=dash["refresh_seconds"], show_spinner=False)
+def positions_at(glob: str, minutes: int, as_of: datetime) -> pd.DataFrame:
+    """Each vessel's latest position up to `as_of`, shared by every viewer for one refresh period."""
+    return latest_positions(glob, minutes, as_of)
+
+
+@st.cache_data(ttl=dash["refresh_seconds"], show_spinner=False)
 def load_alerts(feed: str, as_of: datetime) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Gap alerts and off-route alerts raised in the last `dashboard.alert_hours` up to `as_of`."""
+    """Gap alerts and off-route alerts raised in the last `dashboard.alert_hours` up to `as_of`, shared by every
+    viewer for one refresh period."""
     folder = SERVING[feed]
     start = as_of - timedelta(hours=dash["alert_hours"])
     events = read_window(folder / "gap_events", "alert_ts", start, as_of, days_before=1)  # filed by last report
@@ -191,10 +199,12 @@ def live_page() -> None:
     follow_box = st.container()
     minutes = dash["recent_minutes"]
     if feed == "Live":
-        glob, as_of, hint = GLOB, datetime.now(timezone.utc).replace(tzinfo=None), "`make live` and `make stream`"
+        # Rounded down to the refresh period, so every viewer asks for the same moment and shares the cached reads.
+        now = pd.Timestamp.now(tz="UTC").tz_localize(None).floor(f"{dash['refresh_seconds']}s").to_pydatetime()
+        glob, as_of, hint = GLOB, now, "`make live` and `make stream`"
     else:
         glob, as_of, hint = parquet_glob(REPLAY), latest_report_time(REPLAY), "`make stream RUN=replay` and `make replay`"
-    df = latest_positions(glob, minutes, as_of) if as_of else pd.DataFrame()
+    df = positions_at(glob, minutes, as_of) if as_of else pd.DataFrame()
     if df.empty:
         st.info(f"No position reports in the last {minutes} minutes. Are {hint} running?")
         vessel_map(df, cfg["harbor_bbox"], SPOTS if map_spots else None, GATES, height=dash["map_height_px"],

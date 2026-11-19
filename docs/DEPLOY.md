@@ -183,6 +183,19 @@ For reference, the laptop measurement on Nov 11, before the memory caps, was abo
 - **New batch outputs** (lanes, shutdown spots, more NOAA days): rerun the `rsync` from step 4, then restart `vessel-stream` so it reads the new lanes.
 - **Stream keeps restarting with "offset was changed ... some data may have been missed":** Kafka's stored messages are gone (the volume was removed, or an old compose file kept them in the container), so the stream's checkpoints point at offsets that no longer exist. Stop `vessel-stream`, run `rm -rf data/checkpoints data/serving data/live/incoming/_spark_metadata` in `~/vessel-watch`, and start it again. Serving goes with the checkpoints because Spark skips batches an output's old `_spark_metadata` already lists; the live history files in `data/live/incoming/` and `data/live/history/` are kept. Happened once, on Nov 12, when the server moved from the week 2 code to week 3.
 - **Stream stopped for more than a week** (Kafka keeps 7 days): since Nov 19 the stream no longer stops on checkpoint offsets that Kafka has deleted (`failOnDataLoss` is off); it logs "Some data may be lost. Recovering from the earliest offset" and carries on from the oldest message kept. The case above (offsets reset by a lost volume) has not been tested with this setting; clear the checkpoints as described if it recurs.
+- **One-time update to the Nov 19 stream** (merged report query, 2 state partitions): after `git pull`, stop the stream, update the environment (FastAPI was removed), clear the old checkpoints and the outputs tied to them, and start again:
+
+  ```bash
+  sudo systemctl stop vessel-stream vessel-app
+  make env
+  rm -rf data/checkpoints/positions_live data/checkpoints/offroute_live data/checkpoints/live_history \
+         data/checkpoints/gap_events_live data/checkpoints/minute_counts_live \
+         data/serving/gap_events data/serving/minute_counts \
+         data/serving/positions/_spark_metadata data/serving/offroute/_spark_metadata data/live/incoming/_spark_metadata
+  sudo systemctl start vessel-stream vessel-app
+  ```
+
+  The new queries start from the oldest message Kafka keeps (7 days): positions are rewritten (pruned at the next compaction), a week of reports goes to live history again (compaction drops the duplicates), and signal gaps are found again from that week. Live history in `data/live/history/` is kept. The same steps apply on the laptop (`make stream` instead of the services)
 - **Never run `docker compose down -v`** on the server: `-v` deletes the Kafka volume and causes the case above.
 - **Stop and start:** `sudo systemctl stop vessel-stream` (or `vessel-live`, `vessel-app`), and `start` or `restart` the same way. Kafka's service only launches the container, and always shows `active (exited)`: stop Kafka with `sudo docker compose stop` in `~/vessel-watch`, bring it back with `sudo systemctl restart vessel-kafka` (`start` does nothing on a unit that is already active), and check it with `sudo docker ps`. `systemctl status 'vessel-*'` lists only active units, so a stopped service is simply missing from it. Stopped services start again on boot; `sudo systemctl disable --now vessel-NAME` keeps one off.
 - **Logs:** `sudo journalctl -u vessel-stream -n 100` (or `vessel-live`, `vessel-app`, `caddy`).

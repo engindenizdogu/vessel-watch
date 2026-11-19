@@ -122,7 +122,7 @@ def vessel_track(glob: str, mmsi: int, start: datetime, end: datetime) -> pd.Dat
     try:
         return _query(
             f"""
-            select ts, name, lat, lon, sog, cog
+            select distinct ts, name, lat, lon, sog, cog  -- a retried micro-batch can repeat reports
             from read_parquet('{glob}', hive_partitioning = true, union_by_name = true)
             where date between ? and ? and mmsi = ? and ts > ? and ts <= ?
             order by ts

@@ -102,6 +102,19 @@ def model_kind(path: Path) -> str:
     return "_".join(parts[2:-1]) or "gbt"
 
 
+def prune_versions(folder: Path, keep: int) -> list[Path]:
+    """Delete all but the newest `keep` saved files of each model kind and bin size; return the files deleted."""
+    groups: dict[tuple[str, str], list[Path]] = {}
+    for f in Path(folder).glob("forecast_*h_*.joblib"):
+        groups.setdefault((f.stem.split("_")[1], model_kind(f)), []).append(f)
+    deleted = []
+    for files in groups.values():
+        for f in sorted(files, key=lambda f: f.stem.rsplit("_", 1)[-1])[:-keep]:
+            f.unlink()
+            deleted.append(f)
+    return deleted
+
+
 def latest_model(folder: Path, bin_hours: int, kind: str = "gbt") -> dict[str, Any] | None:
     """The newest `kind` model saved by `make train` for `bin_hours` bins (the file name carries the UTC version);
     None if there is none."""

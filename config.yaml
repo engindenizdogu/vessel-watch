@@ -81,10 +81,13 @@ stream:
   driver_memory: 1536m           # the stream job's heap, below spark.driver_memory so the live stack fits a 4 GB server (measured: about 0.5 GB in use)
   trigger_seconds: 60           # micro-batch interval; each batch writes one Parquet file per date
   watermark_seconds: 120         # gap detector and minute counts: reports later than this behind the newest are dropped
-  history_trigger_seconds: 300   # live history sink: fewer, larger files; make compact merges them per day
   live_max_age_days: 8           # a live run keeps only reports this recent (Kafka keeps 7 days), a replay run only older ones
   compact_minutes: 60            # live history: how often make stream merges incoming files into one file per day
   serving_days: 2                # compaction deletes serving positions older than this many days (today included)
+  alert_serving_days: 3          # ... and gap events, minute counts, and off-route reports older than this (alerts look back
+                                 # 24 h and the outage guard reads whole days); also their sink logs' retention
+  shuffle_partitions: 2          # state partitions of the stream's stateful queries (batch jobs use spark.shuffle_partitions);
+                                 # a checkpoint keeps the number it started with, so a change needs those checkpoints reset
 
 dashboard:
   recent_minutes: 15             # vessels shown on the map: last report within this window
@@ -137,6 +140,7 @@ forecast:
     all: [cargo, tanker, passenger, tug_tow, pleasure_sail, other]
   horizon_hours: 24              # day-ahead: a bin's features use only bins starting this long before it or earlier
   serving_model: gbt             # the model the Live page uses (one of `models`)
+  keep_versions: 3               # make train keeps the newest this many saved files of each model and bin size
   models:                        # trained and compared by make train (models/forecast.py make_model); fixed, not tuned
     gbt:                         # gradient-boosted trees, Poisson loss
       learning_rate: 0.05

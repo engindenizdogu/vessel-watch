@@ -39,7 +39,7 @@ def offroute_alerts(reports: pd.DataFrame, cfg: dict[str, Any], as_of: datetime)
     if reports.empty:
         return pd.DataFrame()
     gap = cfg["offroute"]["episode_gap_minutes"]
-    alerts = episodes(reports, gap)
+    alerts = episodes(reports.drop_duplicates(["mmsi", "ts"]), gap)  # a retried micro-batch can repeat reports
     ongoing = alerts["end"] >= pd.Timestamp(as_of) - pd.Timedelta(minutes=gap)
     return alerts.assign(ongoing=ongoing).sort_values("end", ascending=False).reset_index(drop=True)
 

@@ -13,7 +13,9 @@ from pathlib import Path
 import joblib
 import pandas as pd
 
-from models.forecast import MODEL_NAMES, baselines, feature_importance, fit_model, is_test, predict, score
+from models.forecast import (
+    MODEL_NAMES, baselines, feature_importance, fit_model, is_test, predict, prune_versions, score,
+)
 from pipeline.config import load_config
 from pipeline.features import forecast_features, target_series
 
@@ -64,6 +66,9 @@ def main() -> None:
         print("every test bin (lower is better):")
         print(pd.DataFrame(compared).round(3).fillna("").to_string(index=False) + "\n")
     print(f"saved to {out_dir} (each model refitted on all known bins)")
+    deleted = prune_versions(out_dir, f["keep_versions"])
+    if deleted:
+        print(f"deleted {len(deleted)} older versions (keeping the newest {f['keep_versions']} of each model and bin size)")
 
 if __name__ == "__main__":
     main()

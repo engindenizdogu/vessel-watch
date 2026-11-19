@@ -1,7 +1,8 @@
 """History page: the harbor at a chosen time on a cleaned NOAA day, and vessels per hour for that day."""
 
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 
+import pandas as pd
 import streamlit as st
 
 from app.charts import for_display, gate_overlay, hourly_chart, spots_switch, tag, vessel_map
@@ -33,6 +34,19 @@ st.session_state.setdefault("t", time(12, 0))
 playing = st.session_state.get("playing", False)  # sets the fragment's timer; the switch itself is inside it
 
 
+@st.cache_data(ttl=3600, max_entries=600, show_spinner=False)
+def positions_at(as_of: datetime) -> pd.DataFrame:
+    """Each vessel's latest position up to `as_of` on the cleaned history (fixed data, so cached; Play revisits
+    the same times)."""
+    return latest_positions(GLOB, dash["recent_minutes"], as_of)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def hourly_vessels(day: date) -> pd.DataFrame:
+    """Vessels per hour over a New York day, computed once per day instead of on every Play step."""
+    return vessels_per_hour(GLOB, local_to_utc(day, time(0), TZ), local_to_utc(day + timedelta(days=1), time(0), TZ))
+
+
 @st.fragment(run_every=dash["play_seconds"] if playing else None)
 def history_page() -> None:
     """Day, Play, and time controls with the counts, the map, then vessels per hour, in one column."""
@@ -53,7 +67,7 @@ def history_page() -> None:
     t = s1.slider("Time (New York)", min_value=time(0), max_value=last, step=STEP, key="t", format="HH:mm")
 
     minutes = dash["recent_minutes"]
-    df = latest_positions(GLOB, minutes, local_to_utc(day, t, TZ))
+    df = positions_at(local_to_utc(day, t, TZ))
     m1.metric(f"Vessels (last {minutes} min)", len(df))
     m2.metric("Time", f"{day:%b %d} {t:%H:%M}")
     if df.empty:
@@ -68,7 +82,7 @@ def history_page() -> None:
                track=track, moving_knots=cfg["signal_gap"]["moving_knots"], key=map_key("history"))
     scroll_to_map("history")
 
-    hourly = vessels_per_hour(GLOB, local_to_utc(day, time(0), TZ), local_to_utc(day + timedelta(days=1), time(0), TZ))
+    hourly = hourly_vessels(day)
     local = hourly["hour"].dt.tz_localize("UTC").dt.tz_convert(TZ)
     hourly = hourly.assign(hour=local.dt.strftime("%H"), period=local.dt.strftime("%H:00-%H:59"))
     st.subheader("Vessels per Hour")

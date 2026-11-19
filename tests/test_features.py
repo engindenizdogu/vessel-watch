@@ -8,7 +8,7 @@ import joblib
 
 from models.forecast import (
     MODEL_NAMES, baselines, feature_importance, fit_model, forecast_window, latest_model, model_kind, predict,
-    saved_models, score,
+    prune_versions, saved_models, score,
     time_of_day_mean,
 )
 from pipeline.features import forecast_features, lagged, target_series, window_mean
@@ -187,3 +187,13 @@ def test_saved_files_are_told_apart_by_kind(tmp_path):
     assert latest_model(tmp_path, 3)["name"] == "forecast_3h_gbt_20261119T120000Z"
     assert latest_model(tmp_path, 3, "poisson_glm")["kind"] == "poisson_glm"
     assert latest_model(tmp_path, 3, "random_forest") is None
+
+
+def test_prune_versions_keeps_the_newest_of_each_model_and_bin_size(tmp_path):
+    names = ["forecast_3h_20261118T000000Z", "forecast_3h_gbt_20261119T000000Z", "forecast_3h_gbt_20261120T000000Z",
+             "forecast_3h_poisson_glm_20261118T000000Z", "forecast_1h_gbt_20261117T000000Z"]
+    for name in names:
+        joblib.dump({}, tmp_path / f"{name}.joblib")
+    deleted = prune_versions(tmp_path, 2)
+    assert [f.stem for f in deleted] == ["forecast_3h_20261118T000000Z"]  # the oldest of three 3-hour gbt files
+    assert len(list(tmp_path.glob("*.joblib"))) == 4

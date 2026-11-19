@@ -8,15 +8,17 @@ from pyspark.sql import functions as F
 
 
 def get_spark(
-    cfg: dict[str, Any], app_name: str, packages: list[str] | None = None, driver_memory: str | None = None
+    cfg: dict[str, Any], app_name: str, packages: list[str] | None = None, driver_memory: str | None = None,
+    shuffle_partitions: int | None = None,
 ) -> SparkSession:
-    """Return a local SparkSession in UTC with optional Maven packages; `driver_memory` overrides the configured one."""
+    """Return a local SparkSession in UTC with optional Maven packages; `driver_memory` and `shuffle_partitions`
+    override the configured ones."""
     builder = (
         SparkSession.builder.appName(app_name)
         .master("local[*]")
         .config("spark.driver.memory", driver_memory or cfg["spark"]["driver_memory"])
         .config("spark.sql.session.timeZone", "UTC")
-        .config("spark.sql.shuffle.partitions", cfg["spark"]["shuffle_partitions"])
+        .config("spark.sql.shuffle.partitions", shuffle_partitions or cfg["spark"]["shuffle_partitions"])
         .config("spark.ui.showConsoleProgress", False)  # progress bars garble the row-count logs
     )
     if packages:

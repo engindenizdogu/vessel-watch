@@ -1,12 +1,17 @@
 """Structured Streaming job: read the raw topic, apply the stateless cleaning steps, and write to the run's
-serving folder (`serving_dir`), each query with its own checkpoint:
-- positions: every report, for the map;
+serving folder (`serving_dir`). Three queries, each with its own checkpoint:
+- reports: reads Kafka and cleans each micro-batch once, then writes it to `positions` (every report, for the
+  map), its off-route reports to `offroute` (`models.offroute.flag_offroute`, joined with the lanes
+  `make offroute` learned; skipped until that file exists, and read once at start), and on the live feed every
+  report to live history (the training sink; `make compact` later merges it per day and runs the duplicate and
+  spike steps, which need each vessel's other reports). These writes are at least once: a micro-batch retried
+  after a crash can repeat its reports, which every reader tolerates (latest report per vessel, duplicates
+  dropped by compaction and by the alert feed).
 - gap_events: signal gaps from per-vessel state (`models.gaps.track_gaps`, event-time timeout);
-- minute_counts: reports per minute, which the feed-outage guard reads (`models.gaps.confirmed_gaps`);
-- offroute: off-route reports (`models.offroute.flag_offroute`, joined with the lanes `make offroute` learned;
-  skipped until that file exists, and read once at start).
-On the live feed, another query (the training sink) also stores every report as live history; `make compact`
-later merges it per day and runs the duplicate and spike steps, which need each vessel's other reports.
+- minute_counts: reports per minute, which the feed-outage guard reads (`models.gaps.confirmed_gaps`).
+The two stateful queries are separate because Spark cannot run stateful operators inside a micro-batch
+function; they use `stream.shuffle_partitions` state partitions and keep their sink logs for
+`stream.alert_serving_days`.
 
 Live and replay share the topic, so each run keeps only its own era by event time: live keeps reports from
 the last `stream.live_max_age_days`, replay keeps older ones. A replay run starts fresh each time and reads
@@ -17,6 +22,7 @@ import argparse
 import shutil
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -34,7 +40,7 @@ from pipeline.compact_job import compact
 from pipeline.config import load_config, serving_dir
 from pipeline.spark import get_spark
 
-OUTPUTS = ("positions", "gap_events", "minute_counts", "offroute")  # folders in the run's serving folder, one query each
+QUERIES = ("reports", "gap_events", "minute_counts")  # one checkpoint each; "reports" writes positions, offroute, history
 
 # Shared message schema emitted by both producers (see ingest/live_client.py).
 RAW_SCHEMA = StructType([
@@ -100,19 +106,41 @@ def minute_counts(positions: DataFrame, cfg: dict[str, Any]) -> DataFrame:
     )
 
 
-def write_parquet(df: DataFrame, path: Path, checkpoint: Path, trigger_seconds: int) -> StreamingQuery:
+def write_parquet(df: DataFrame, path: Path, checkpoint: Path, trigger_seconds: int, retention_hours: int) -> StreamingQuery:
     """Append a stream to date-partitioned Parquet, one file per micro-batch and date; the query is named after
-    the output folder."""
+    the output folder. The sink's log of written files forgets entries older than `retention_hours`, so it does
+    not grow forever (the files themselves are deleted by compaction's pruning)."""
     return (
         df.coalesce(1)  # instead of one file per Kafka or shuffle partition
         .writeStream.format("parquet")
         .queryName(path.name)
         .option("path", str(path))
         .option("checkpointLocation", str(checkpoint))
+        .option("retention", f"{retention_hours}h")
         .partitionBy("date")
         .trigger(processingTime=f"{trigger_seconds} seconds")
         .start()
     )
+
+
+def report_writer(out: Path, lanes: DataFrame | None, history: Path | None, cfg: dict[str, Any]) -> Callable:
+    """The reports query's micro-batch function: one cleaned batch, read and cleaned once, written to `positions`,
+    its off-route reports (when `lanes` exist) to `offroute`, and (live feed) to `history`, one file per date each."""
+    def write(batch: DataFrame, _batch_id: int) -> None:
+        batch = batch.persist()
+        try:
+            if batch.isEmpty():
+                return
+            targets = [(batch, out / "positions")]
+            if lanes is not None:
+                targets.append((flag_offroute(batch, lanes, cfg), out / "offroute"))
+            if history is not None:
+                targets.append((batch, history))
+            for df, path in targets:
+                df.coalesce(1).write.mode("append").partitionBy("date").parquet(str(path))
+        finally:
+            batch.unpersist()
+    return write
 
 
 def log_late_reports(queries: list[StreamingQuery], every_seconds: int) -> None:
@@ -150,7 +178,7 @@ def main() -> None:
     paths, s = cfg["paths"], cfg["stream"]
     live = args.run == "live"
     out = serving_dir(cfg, args.run)
-    checkpoints = {name: paths["checkpoints"] / f"{name}_{args.run}" for name in OUTPUTS}
+    checkpoints = {name: paths["checkpoints"] / f"{name}_{args.run}" for name in QUERIES}
     if not live:
         # A replay is a session, not a feed to resume. Outputs go with their checkpoints: a new checkpoint
         # restarts batch ids at 0, and Spark skips batches that an output's old _spark_metadata already lists.
@@ -159,7 +187,8 @@ def main() -> None:
         print(f"Replay run: cleared {out} and its checkpoints")
 
     spark = get_spark(
-        cfg, "vessel-watch-stream", packages=[cfg["kafka"]["spark_package"]], driver_memory=cfg["stream"]["driver_memory"]
+        cfg, "vessel-watch-stream", packages=[cfg["kafka"]["spark_package"]], driver_memory=s["driver_memory"],
+        shuffle_partitions=s["shuffle_partitions"],
     )
     kafka_df = (
         spark.readStream.format("kafka")
@@ -177,18 +206,28 @@ def main() -> None:
         positions = step(positions)
     positions = keep_run(positions, args.run, s["live_max_age_days"])
 
-    streams = {"positions": positions, "gap_events": gap_events(positions, cfg),
-               "minute_counts": minute_counts(positions, cfg)}
+    lanes = None
     if paths["ship_lanes"].exists():
-        streams["offroute"] = flag_offroute(positions, spark.read.parquet(str(paths["ship_lanes"])), cfg)
+        lanes = spark.read.parquet(str(paths["ship_lanes"])).cache()
     else:
         print(f"No {paths['ship_lanes']} yet (make offroute): off-route alerts are off")
-    queries = [write_parquet(df, out / name, checkpoints[name], s["trigger_seconds"]) for name, df in streams.items()]
-    print(f"Streaming {cfg['kafka']['topic_raw']} -> {', '.join(str(out / name) for name in streams)}")
-    threading.Thread(target=log_late_reports, args=(queries, s["trigger_seconds"]), daemon=True).start()
+    history = paths["live_incoming"] if live else None
+    reports = (
+        positions.writeStream.queryName("reports")
+        .foreachBatch(report_writer(out, lanes, history, cfg))
+        .option("checkpointLocation", str(checkpoints["reports"]))
+        .trigger(processingTime=f"{s['trigger_seconds']} seconds")
+        .start()
+    )
+    retention = s["alert_serving_days"] * 24
+    stateful = [write_parquet(df, out / name, checkpoints[name], s["trigger_seconds"], retention)
+                for name, df in [("gap_events", gap_events(positions, cfg)), ("minute_counts", minute_counts(positions, cfg))]]
+    queries = [reports, *stateful]
+    written = ["positions", *(["offroute"] if lanes is not None else []), "gap_events", "minute_counts"]
+    print(f"Streaming {cfg['kafka']['topic_raw']} -> {', '.join(str(out / name) for name in written)}")
+    threading.Thread(target=log_late_reports, args=(stateful, s["trigger_seconds"]), daemon=True).start()
 
     if live:
-        write_parquet(positions, paths["live_incoming"], paths["checkpoints"] / "live_history", s["history_trigger_seconds"])
         print(f"Live history: {cfg['kafka']['topic_raw']} -> {paths['live_incoming']} (from the earliest message Kafka keeps)")
         threading.Thread(target=compact_every, args=(spark, cfg, s["compact_minutes"]), daemon=True).start()
         print(f"Compacting live history into {paths['live_history']} every {s['compact_minutes']} min")
