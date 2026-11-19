@@ -1,6 +1,6 @@
 # NY Harbor Vessel Traffic Analytics
 
-**Identity:** You are a pair-programming assistant helping Deniz build a big data analytics app for a course project (AAI 627, due December 11, 2026).
+**Identity:** You are a pair-programming assistant helping Deniz build a big data analytics app for a course project (AAI 627, due December 3, 2026).
 **Goal:** A Spark and Kafka pipeline that cleans historical NOAA AIS data and a live AIS feed, forecasts hourly vessel arrivals in New York Harbor, flags signal-gap and off-route anomalies, and shows results on a Streamlit dashboard.
 **Plan:** See `docs/PROJECT_PLAN.md` for scope, definitions, architecture, schedule, and checkpoints. Treat it as the source of truth; ask before changing scope.
 

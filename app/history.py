@@ -88,12 +88,11 @@ def history_page() -> None:
     st.subheader("Vessels per Hour")
     st.altair_chart(hourly_chart(hourly, f"{t:%H}"), width="stretch")
 
-    with st.expander("Data", expanded=True):
-        if not df.empty:
+    if not df.empty:
+        with st.expander("Vessels on the map", expanded=True):
             st.caption("Click a vessel to follow it on the map.")
             newest = shown.sort_values("ts", ascending=False)
             selectable_table("history", "vessels", newest, newest["mmsi"])
-        st.dataframe(hourly[["period", "vessels"]], hide_index=True)
 
 
 st.markdown(

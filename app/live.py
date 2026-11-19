@@ -31,16 +31,15 @@ target = RATES[(RATES["gate"] == t["gate"]) & (RATES["direction"] == t["directio
 PER_DAY = f" (about {target.iloc[0]:.0f} cargo ships and tankers a day)" if len(target) else ""
 
 
-def intro() -> None:
-    """What the page shows, in short bullets with each map element named in its map color."""
-    st.markdown(
+def map_notes(feed: str) -> None:
+    """Under the map: where the positions come from (keeps the AISStream attribution) and what the gates are."""
+    source = "[AISStream](https://aisstream.io/)" if feed == "Live" else "a replay of NOAA history through the same pipeline"
+    st.caption(
         f"""
-- Live ship positions in New York Harbor from [AISStream](https://aisstream.io/): each {tag("vessel", "vessel")}
-  at its latest report from the last {dash['recent_minutes']} minutes, refreshed every {dash['refresh_seconds']} s.
+- Positions from {source}: each vessel at its latest report from the last {dash['recent_minutes']} minutes,
+  refreshed every {dash['refresh_seconds']} s.
 - {tag("gate", "Gates")} count vessels entering and leaving the harbor. The bold one, the **sea entrance**, is the
   gate the arrival forecast is for{PER_DAY}.
-- {tag("alert", "Alerts")} mark vessels that went silent or left the usual shipping lanes.
-- Pipeline: AISStream → Kafka → Spark Structured Streaming → Parquet → DuckDB → Streamlit.
 """,
         unsafe_allow_html=True,
     )
@@ -209,6 +208,7 @@ def live_page() -> None:
         st.info(f"No position reports in the last {minutes} minutes. Are {hint} running?")
         vessel_map(df, cfg["harbor_bbox"], SPOTS if map_spots else None, GATES, height=dash["map_height_px"],
                    moving_knots=cfg["signal_gap"]["moving_knots"])
+        map_notes(feed)
         return
     count1.metric(f"Vessels (last {minutes} min)", len(df))
     latest = df["ts"].max().tz_localize("UTC").tz_convert(dash["timezone"])
@@ -234,6 +234,7 @@ def live_page() -> None:
         vessel_map(shown, cfg["harbor_bbox"], SPOTS if map_spots else None, GATES, alert_rings(gaps, offroute),
                    height=dash["map_height_px"], track=track,
                    moving_knots=cfg["signal_gap"]["moving_knots"], key=map_key("live"))
+        map_notes(feed)
         scroll_to_map("live")
     with forecast_box:
         forecast_section(feed, as_of)
@@ -246,5 +247,4 @@ def live_page() -> None:
         selectable_table("live", "vessels", newest, newest["mmsi"])
 
 
-intro()
 live_page()

@@ -1,6 +1,6 @@
 # NY Harbor Vessel Traffic Analytics: Project Plan
 
-Course project for AAI 627 Big Data Analytics for Engineering Design (Fall 2026), Option 1: build a big data analytics app. Due December 11, 2026 (confirmed Nov 19; report format not decided yet).
+Course project for AAI 627 Big Data Analytics for Engineering Design (Fall 2026), Option 1: build a big data analytics app. Due December 3, 2026 (moved from Dec 11 on Nov 19; report format not decided yet).
 
 ## 1. Summary
 
@@ -138,8 +138,7 @@ Three paths share one cleaning and feature module (`pipeline/clean.py`, `pipelin
 | 4 | Nov 9-15 | Replay feed, streaming gaps, baseline, off-route | Anomaly evaluation moved to week 5; forecast model training moved to week 5 (Nov 11) |
 | 5 | Nov 16-22 | Forecast model, dashboard, integration, anomaly evaluation | Mostly done Nov 19; open: final retrain on the full download, demo server update; feature freeze moved to week 6 (Nov 19) |
 | 6 | Nov 23-29 | Final checks and writeup | |
-| 7 | Nov 30-Dec 6 | Buffer week | |
-| 8 | Dec 7-11 | Submission (due Dec 11) | |
+| 7 | Nov 30-Dec 3 | Buffer and submission (due Dec 3) | |
 
 **Week 1 (Oct 19-25): Data access, definitions, first preprocessing**
 - OK Project repo and environment setup
@@ -195,15 +194,13 @@ Agreed Nov 19, to be done before the feature freeze. Not started.
 - Optional (added Nov 19), before the feature freeze: the stream writes each hour's forecast to serving Parquet and keeps them, so the dashboard only displays them and the live-weeks test scores the forecasts as they were made rather than recomputed. Not for resources: the forecast is hourly, cached, and small (13 MB of model files), so moving it saves almost nothing; the gain is the record of forecasts and the architecture matching the plan. Replay and the Models page's live comparison would still compute in the dashboard
 - Forecast scored on live weeks (added Nov 19): the model trained on NOAA and the baselines scored on live history from the VM (`data/live/history/`, copied to the laptop with rsync), to check whether the forecast holds on the AISStream feed the demo shows. `make gates` gets the live history as an alternative input (same crossing and outage code). Live days stay out of training: a different source (receiving stations may downsample), a few weeks against 2023-2024, and holes from feed or server downtime break the 7-day lags
 
-**Week 7 (Nov 30-Dec 6): Buffer week**
+**Week 7 (Nov 30-Dec 3): Buffer and submission**
 - Final fixes
-
-**Week 8 (Dec 7-11): Submission**
-- Submit by Dec 11
+- Submit by Dec 3
 
 Notes:
 - Thanksgiving is Nov 26, so week 6 is a light week. Aim to be demo-ready by about Nov 25.
-- Due Dec 11 (confirmed Nov 19): week 7 is buffer, week 8 leaves a few days before submission.
+- Due Dec 3 (moved from Dec 11 on Nov 19): week 7 has only Nov 30 to Dec 3 for final fixes and submission, so aim to be done by the end of week 6.
 - The dashboard skeleton (week 2) runs on live data; extend it during weeks 3 and 4 so week 5 is integration, not construction.
 
 ## 7. Checkpoints (go/no-go gates)
@@ -296,7 +293,7 @@ vessel-watch/
 
 ## 11. Open Questions
 
-1. Exact due date and any earlier checkpoints (proposal, midterm demo). Answered Nov 19: due Dec 11; the week 2 screenshot deliverable is done.
+1. Exact due date and any earlier checkpoints (proposal, midterm demo). Answered Nov 19: due Dec 3; the week 2 screenshot deliverable is done.
 2. Is a written report or presentation a separate deliverable, and what format? Not decided yet (Nov 19).
 3. Does the chosen live feed cover New York Harbor, and what are its rate limits and terms? Coverage confirmed. Measured Nov 6 (14:00-16:00 UTC, 273 Class A vessels): a vessel reports about every 3 minutes (median 180 s, slowest 10% over 742 s), against about once a minute in NOAA's archive. On Nov 11 the maintainers confirmed that both a per-second update limit and station downsampling exist. A side-by-side test (Nov 12, night, 10 min: whole box against a 6-vessel filter) gave identical reports, so our subscription is not throttled at that load; the sparse rate is upstream. A daytime rerun would check busy hours. No published terms of service (see `docs/SOURCES.md`).
 4. Which geofences have enough traffic to forecast hourly arrivals? Answered Nov 6: none really (0.28 per hour at the busiest terminal); the forecast moved to gate crossings at the sea entrance.
