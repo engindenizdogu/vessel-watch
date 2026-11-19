@@ -7,7 +7,8 @@ import pandas as pd
 import joblib
 
 from models.forecast import (
-    baselines, feature_importance, fit_model, forecast_window, latest_model, predict, saved_models, score,
+    MODEL_NAMES, baselines, feature_importance, fit_model, forecast_window, latest_model, model_kind, predict,
+    saved_models, score,
     time_of_day_mean,
 )
 from pipeline.features import forecast_features, lagged, target_series, window_mean
@@ -159,3 +160,30 @@ def test_saved_models_lists_every_version_newest_first(tmp_path):
         joblib.dump({"name": name}, tmp_path / f"{name}.joblib")
     assert [m["file"] for m in saved_models(tmp_path)] == [
         "forecast_3h_20261121T000000Z.joblib", "forecast_1h_20261120T090000Z.joblib", "forecast_3h_20261119T100000Z.joblib"]
+
+
+@pytest.mark.parametrize("kind", list(MODEL_NAMES))
+def test_every_model_kind_learns_the_pattern_with_missing_lags(kind):
+    index = pd.date_range("2024-07-01", periods=24 * 42, freq="h")
+    y = pd.Series(np.random.default_rng(5).poisson(np.where(index.hour < 12, 0.2, 2.0)).astype(float), index=index)
+    X = forecast_features(y, 1, 24)  # the first days have missing lags
+    params = {"gbt": {"max_iter": 50}, "poisson_glm": {"alpha": 0.01}, "random_forest": {"n_estimators": 20}}[kind]
+    forecast = predict(fit_model(X, y, params, kind), X)
+    assert forecast.notna().all() and (forecast > 0).all()
+    assert forecast[index.hour < 12].mean() < 0.6 < 1.4 < forecast[index.hour >= 12].mean()
+
+
+def test_unknown_model_kind_is_refused():
+    with pytest.raises(ValueError):
+        fit_model(pd.DataFrame({"a": [1.0]}), pd.Series([1.0]), {}, "lstm")
+
+
+def test_saved_files_are_told_apart_by_kind(tmp_path):
+    from pathlib import Path
+    assert model_kind(Path("forecast_3h_random_forest_20261119T224803Z.joblib")) == "random_forest"
+    assert model_kind(Path("forecast_3h_20261119T193238Z.joblib")) == "gbt"  # saved before there were kinds
+    for name in ["forecast_3h_20261119T100000Z", "forecast_3h_poisson_glm_20261120T000000Z", "forecast_3h_gbt_20261119T120000Z"]:
+        joblib.dump({"name": name}, tmp_path / f"{name}.joblib")
+    assert latest_model(tmp_path, 3)["name"] == "forecast_3h_gbt_20261119T120000Z"
+    assert latest_model(tmp_path, 3, "poisson_glm")["kind"] == "poisson_glm"
+    assert latest_model(tmp_path, 3, "random_forest") is None

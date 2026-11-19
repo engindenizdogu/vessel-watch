@@ -10,6 +10,7 @@ import streamlit as st
 
 from app.charts import detection_chart, forecast_chart, importance_chart, tag, test_block_chart
 from app.forecasts import all_models, forecast_data, forecast_model
+from models.forecast import MODEL_NAMES
 from pipeline.config import load_config
 
 cfg = load_config()
@@ -45,6 +46,24 @@ def notes(text: str) -> None:
 MODEL, TOD_MEAN, ACTUAL = tag("forecast", "Model", "━"), tag("baseline", "Time-of-day mean", "┅"), tag("actual", "Actual", "▮")
 
 
+def compare_models(bin_hours: int, kinds: list[str]) -> None:
+    """The newest model of each kind against the time-of-day mean, on every test bin."""
+    rows, tod = [], None
+    for kind in kinds:
+        wide = scores(forecast_model(bin_hours, kind), "all_test_bins")
+        tod = wide.loc[TOD]
+        rows.append({"Model": MODEL_NAMES[kind], "MAE": wide.loc["model", "MAE"], "RMSE": wide.loc["model", "RMSE"]})
+    rows.append({"Model": "Time-of-day mean (baseline)", "MAE": tod["MAE"], "RMSE": tod["RMSE"]})
+    table = pd.DataFrame(rows).round(3)
+    best = table.loc[table["MAE"].idxmin(), "Model"]
+    st.markdown("**Models compared**")
+    st.dataframe(table, hide_index=True, width="stretch")
+    notes(f"""
+- Every test bin, in ships per bin; lower is better. Lowest MAE: **{best}**.
+- Differences of a few thousandths are within noise at this test size.
+""")
+
+
 def score_table(table: pd.DataFrame) -> pd.DataFrame:
     return table.rename_axis("Forecast").reset_index().rename(columns={"bins": "Bins"}).round(3)
 
@@ -57,7 +76,8 @@ def forecast_tab() -> None:
 
     bullets(f"""
 - **Forecasts** cargo ships and tankers entering at the sea entrance gate, per time bin, a day ahead.
-- **Model:** gradient-boosted trees with a Poisson loss, trained offline (`make train`) on the NOAA history.
+- **Three models**, trained offline (`make train`) on the NOAA history with the same features: gradient-boosted
+  trees (used on the Live page), Poisson regression, and a random forest.
 - **Tested** on the days from {cfg['split']['test_start']:%B %d, %Y} on, after training only on earlier days.
 - **The bar to beat:** the {TOD_MEAN}, the average count at that time of day in the training days.
 """)
@@ -66,9 +86,15 @@ def forecast_tab() -> None:
     bin_hours = st.radio("Bin size", bins, index=default, horizontal=True, format_func=lambda b: f"{b} hour{'s' * (b > 1)}",
                          help="A model is trained for each bin size; the Live page shows the "
                          f"{dash['forecast_bin_hours']}-hour one")
-    saved = forecast_model(bin_hours)
+    kinds = [k for k in MODEL_NAMES if forecast_model(bin_hours, k) is not None]
+    compare_models(bin_hours, kinds)
+    serving = cfg["forecast"]["serving_model"]
+    kind = st.radio("Model", kinds, index=kinds.index(serving) if serving in kinds else 0, horizontal=True,
+                    format_func=MODEL_NAMES.get, help="Shows the chosen model's details below")
+    saved = forecast_model(bin_hours, kind)
     wide = scores(saved, "all_test_bins")
     model, tod = wide.loc["model"], wide.loc[TOD]
+    name = MODEL_NAMES[kind].lower() + " model"
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Model MAE", f"{model['MAE']:.3f}", f"{model['MAE'] - tod['MAE']:+.3f} vs time-of-day mean",
@@ -78,11 +104,15 @@ def forecast_tab() -> None:
     c3.metric("Training bins", f"{saved.get('train_bins', 'n/a'):,}" if "train_bins" in saved else "n/a")
     c4.metric("Test bins", f"{int(model['bins']):,}")
     beats = model["MAE"] < tod["MAE"] and model["RMSE"] < tod["RMSE"]
-    if beats:
-        st.success("On the test days the model beats the time-of-day mean on both MAE and RMSE.")
+    margin = min(1 - model["MAE"] / tod["MAE"], 1 - model["RMSE"] / tod["RMSE"])
+    if beats and margin < 0.02:
+        st.info(f"On the test days the {name} beats the time-of-day mean on both MAE and RMSE, but by under 2%: "
+                "within noise at this test size.")
+    elif beats:
+        st.success(f"On the test days the {name} beats the time-of-day mean on both MAE and RMSE.")
     else:
-        st.warning("On the test days the model does not beat the time-of-day mean yet. More history should help; "
-                   "this is reported as is.")
+        st.warning(f"On the test days the {name} does not beat the time-of-day mean on both MAE and RMSE. More "
+                   "history should help; this is reported as is.")
     notes(f"""
 - Version {saved['file']}, trained on {saved['trained_on'][0][:10]} to {saved['trained_on'][1][:10]}.
 - Scores come from the fit on the days before {saved['test_start']}; the saved model is refitted on all days.
@@ -124,7 +154,7 @@ def forecast_tab() -> None:
 
     st.subheader(f"On the live feed, last {LIVE_DAYS} days")
     now = datetime.now(timezone.utc).replace(tzinfo=None, minute=0, second=0, microsecond=0)
-    window, known = forecast_data("Live", now, bin_hours, LIVE_DAYS * 24)
+    window, known = forecast_data("Live", now, bin_hours, LIVE_DAYS * 24, kind)
     past = window[~window["future"]].dropna(subset=["actual"])
     if past.empty:
         st.info(f"No complete bins of live data in the last {LIVE_DAYS} days here. The live history is kept where the "
@@ -147,7 +177,7 @@ def forecast_tab() -> None:
 
     st.subheader("Saved versions")
     versions = pd.DataFrame([{
-        "Version": m["file"], "Bin size": f"{m['bin_hours']} h",
+        "Version": m["file"], "Model": MODEL_NAMES.get(m["kind"], m["kind"]), "Bin size": f"{m['bin_hours']} h",
         "Trained on": f"{m['trained_on'][0][:10]} to {m['trained_on'][1][:10]}", "Test from": m["test_start"],
         "Model MAE": scores(m, "all_test_bins").loc["model", "MAE"], "Time-of-day MAE": scores(m, "all_test_bins").loc[TOD, "MAE"],
         "Model RMSE": scores(m, "all_test_bins").loc["model", "RMSE"], "Time-of-day RMSE": scores(m, "all_test_bins").loc[TOD, "RMSE"],

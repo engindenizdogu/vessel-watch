@@ -8,7 +8,7 @@
 - Python 3.11, Apache Spark 3.5.9 (PySpark, local mode), Java 17
 - Apache Kafka 4.3 (single broker, KRaft, Docker Compose); topic `ais.raw` keyed by MMSI, 3 partitions; optional `ais.alerts`; producers use `confluent-kafka`, the live feed is AISStream over `websockets`
 - Parquet (partitioned by date), DuckDB (read-only serving queries over Parquet), rounded lat/lon grid (geospatial)
-- pandas (forecast target, lags, baselines), scikit-learn or LightGBM (forecast model, week 5), Streamlit with pydeck and Altair (dashboard), FastAPI (API, planned)
+- pandas (forecast target, lags, baselines), scikit-learn (forecast models: gradient-boosted trees, Poisson regression, random forest; isolation forest comparison), Streamlit with pydeck and Altair (dashboard), FastAPI (API, planned)
 - pytest, Makefile, `uv`
 - Hosting: one Azure VM (Standard_B2s, Azure for Students credit) runs the live side for the public demo at https://vessel-watch.northcentralus.cloudapp.azure.com (setup in `docs/DEPLOY.md`); batch jobs and training stay on the laptop
 
@@ -37,7 +37,7 @@ Available now:
 - `make gaps`: find signal gaps in `data/clean/` with Spark (rule in `models/gaps.py`), learn shutdown spots from them (`data/models/shutdown_spots.parquet`, drawn on the dashboard maps), and write the labeled gaps to `data/gaps/` (Parquet by date), printing counts by state
 - `make gates`: find gate crossings in `data/clean/` with Spark (rule in `pipeline/gates.py`), write them to `data/crossings/` (Parquet by date) and crossings per hour, gate, direction, and vessel group, zeros included, to `data/crossings_hourly.parquet` (the forecast target table, with each hour's feed-outage minutes)
 - `make baseline`: score the forecast baselines (same time last week and yesterday, training time-of-day mean, always zero) on the test block (`split.test_start`), hourly and in 3-hour bins, for the target's vessel groups and wider ones (`forecast` in `config.yaml`); target and lag code in `pipeline/features.py`, scoring in `models/forecast.py`
-- `make train`: train the day-ahead forecast (gradient-boosted trees, Poisson loss; features in `pipeline/features.py`, settings in `forecast` in `config.yaml`) for each bin size on the training days, score it against the baselines on the test block, then refit on all days and save it to `data/models/forecast/` (one versioned file per bin size, with features, settings, test scores, test-days forecasts, permutation importance, and the training time-of-day means, all shown on the Models page)
+- `make train`: train the day-ahead forecast models in `forecast.models` (gradient-boosted trees, Poisson regression, random forest; `make_model` in `models/forecast.py`, features in `pipeline/features.py`) for each bin size on the training days, score them against the baselines on the test block, then refit on all days and save each to `data/models/forecast/` (`forecast_<bins>h_<kind>_<version>.joblib`, with features, settings, test scores, test-days forecasts, permutation importance, and the training time-of-day means). The Live page uses `forecast.serving_model`; the Models page compares all of them
 - `make evaluate`: detection and false-alert rates of both detectors on the test days: anomalies injected into in-memory copies of normal traffic (`models/inject.py`: deleted report stretches for signal gaps, sideways-shifted track stretches for off-route; settings in `evaluation` in `config.yaml`), run through the unchanged rules, plus the alert rate on the unmodified traffic; writes `data/eval/` only
 - `make offroute`: learn ship lanes from the training days (`split.test_start`) into `data/models/ship_lanes.parquet` (read by `make stream`, which then writes off-route reports to its serving folder) and flag off-route reports on the test days into `data/offroute/` (Parquet by date), printing the alert rate and the alerts
 - `make profile`: profile `data/clean/` with DuckDB (traffic per hour, report intervals by status, implied speeds) and write `docs/DATA_PROFILE.md`
@@ -65,7 +65,7 @@ Planned:
 - Confirm the live feed's New York Harbor coverage and terms before relying on it.
 
 ## Working Style
-- Follow the weekly plan in `docs/PROJECT_PLAN.md`. Checkpoints: Oct 25 (data usable, with numbers), Oct 30 (Kafka reads into Spark; passed Oct 28), feature freeze in week 5 (Nov 16-22, date to be decided; moved from Nov 15 on Nov 11).
+- Follow the weekly plan in `docs/PROJECT_PLAN.md`. Checkpoints: Oct 25 (data usable, with numbers), Oct 30 (Kafka reads into Spark; passed Oct 28), feature freeze in week 6 (Nov 23-29, date to be decided; moved from week 5 on Nov 19).
 - If scope has to be cut, cut in this order: off-route alerts, then the live feed (demo from replay), then forecast tuning.
 - Build vertical slices that run end to end, then improve. Prefer simple, explainable rules (signal gap) before learned models.
 - Report forecast results honestly, including when the model does not beat the seasonal-naive baseline.

@@ -12,12 +12,21 @@ from typing import Any
 import joblib
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import HistGradientBoostingRegressor
+from sklearn.base import RegressorMixin
+from sklearn.compose import ColumnTransformer
+from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
+from sklearn.impute import SimpleImputer
 from sklearn.inspection import permutation_importance
+from sklearn.linear_model import PoissonRegressor
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from pipeline.features import forecast_features, lagged, target_series
 
 WEEK_H, DAY_H = 168, 24
+# The forecast models compared on the Models page (settings in `forecast.models`); "gbt" is the default.
+MODEL_NAMES = {"gbt": "Gradient-boosted trees", "poisson_glm": "Poisson regression", "random_forest": "Random forest"}
+CALENDAR = ["hour_of_day", "day_of_week"]
 
 
 def is_test(index: pd.DatetimeIndex, test_start: date) -> np.ndarray:
@@ -55,24 +64,50 @@ def score(y: pd.Series, forecasts: dict[str, pd.Series], test_start: date) -> pd
     return pd.DataFrame(rows)
 
 
-def fit_model(X: pd.DataFrame, y: pd.Series, params: dict[str, Any]) -> HistGradientBoostingRegressor:
-    """Gradient-boosted trees with a Poisson loss (the target is a small count) on the bins where `y` is known.
-    Missing features are allowed; early stopping is off so the fit does not depend on a random validation split."""
+def make_model(kind: str, params: dict[str, Any]) -> RegressorMixin:
+    """An unfitted forecast model, all three suited to a small count:
+    - "gbt": gradient-boosted trees with a Poisson loss; handles missing lag features natively. Early stopping is
+      off so the fit does not depend on a random validation split.
+    - "poisson_glm": Poisson regression (a log-linear model), with hour of day and day of week as categories and
+      the other features standardized; a missing lag is filled with its training mean and flagged in its own column.
+    - "random_forest": averaged trees with the Poisson split criterion; handles missing values natively.
+    """
+    if kind == "gbt":
+        return HistGradientBoostingRegressor(loss="poisson", early_stopping=False, random_state=0, **params)
+    if kind == "poisson_glm":
+        columns = ColumnTransformer([
+            ("calendar", OneHotEncoder(handle_unknown="ignore"), CALENDAR),
+        ], remainder=make_pipeline(SimpleImputer(add_indicator=True), StandardScaler()))
+        return make_pipeline(columns, PoissonRegressor(max_iter=1000, **params))
+    if kind == "random_forest":
+        return RandomForestRegressor(criterion="poisson", random_state=0, n_jobs=-1, **params)
+    raise ValueError(f"unknown forecast model {kind!r}; known: {', '.join(MODEL_NAMES)}")
+
+
+def fit_model(X: pd.DataFrame, y: pd.Series, params: dict[str, Any], kind: str = "gbt") -> RegressorMixin:
+    """A `kind` model (see `make_model`) fitted on the bins where `y` is known."""
     known = y.notna().to_numpy()
-    model = HistGradientBoostingRegressor(loss="poisson", early_stopping=False, random_state=0, **params)
-    return model.fit(X[known], y[known])
+    return make_model(kind, params).fit(X[known], y[known])
 
 
-def predict(model: HistGradientBoostingRegressor, X: pd.DataFrame) -> pd.Series:
+def predict(model: RegressorMixin, X: pd.DataFrame) -> pd.Series:
     """The model's forecast for every row of `X`."""
     return pd.Series(model.predict(X), index=X.index)
 
 
-def latest_model(folder: Path, bin_hours: int) -> dict[str, Any] | None:
-    """The newest model saved by `make train` for `bin_hours` bins (the file name carries the UTC version);
+def model_kind(path: Path) -> str:
+    """The model kind in a saved file's name (forecast_<bins>h_<kind>_<version>); files from before several kinds
+    were trained have no kind and are "gbt"."""
+    parts = path.stem.split("_")
+    return "_".join(parts[2:-1]) or "gbt"
+
+
+def latest_model(folder: Path, bin_hours: int, kind: str = "gbt") -> dict[str, Any] | None:
+    """The newest `kind` model saved by `make train` for `bin_hours` bins (the file name carries the UTC version);
     None if there is none."""
-    files = sorted(Path(folder).glob(f"forecast_{bin_hours}h_*.joblib"))
-    return joblib.load(files[-1]) | {"file": files[-1].name} if files else None
+    files = sorted((f for f in Path(folder).glob(f"forecast_{bin_hours}h_*.joblib") if model_kind(f) == kind),
+                   key=lambda f: f.stem.rsplit("_", 1)[-1])
+    return joblib.load(files[-1]) | {"file": files[-1].name, "kind": kind} if files else None
 
 
 def forecast_window(saved: dict[str, Any], hourly: pd.DataFrame, origin: datetime, past_hours: int) -> pd.DataFrame:
@@ -96,7 +131,7 @@ def forecast_window(saved: dict[str, Any], hourly: pd.DataFrame, origin: datetim
     })
 
 
-def feature_importance(model: HistGradientBoostingRegressor, X: pd.DataFrame, y: pd.Series, repeats: int = 10) -> pd.DataFrame:
+def feature_importance(model: RegressorMixin, X: pd.DataFrame, y: pd.Series, repeats: int = 10) -> pd.DataFrame:
     """How much the model's MAE grows when each feature is shuffled on the bins where `y` is known (permutation
     importance), most important first: feature, mae_increase, std."""
     known = y.notna().to_numpy()
@@ -109,4 +144,4 @@ def feature_importance(model: HistGradientBoostingRegressor, X: pd.DataFrame, y:
 def saved_models(folder: Path) -> list[dict[str, Any]]:
     """Every model `make train` saved, newest first, with its file name (the version) added."""
     files = sorted(Path(folder).glob("forecast_*h_*.joblib"), key=lambda f: f.stem.rsplit("_", 1)[-1], reverse=True)
-    return [joblib.load(f) | {"file": f.name} for f in files]
+    return [joblib.load(f) | {"file": f.name, "kind": model_kind(f)} for f in files]

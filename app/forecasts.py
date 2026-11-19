@@ -16,9 +16,10 @@ cfg = load_config()
 
 
 @st.cache_resource(ttl=3600)
-def forecast_model(bin_hours: int) -> dict[str, Any] | None:
-    """The newest saved model for `bin_hours` bins, reloaded hourly so a new `make train` shows up."""
-    return latest_model(cfg["paths"]["forecast_models"], bin_hours)
+def forecast_model(bin_hours: int, kind: str | None = None) -> dict[str, Any] | None:
+    """The newest saved `kind` model (default: `forecast.serving_model`) for `bin_hours` bins, reloaded hourly so a
+    new `make train` shows up."""
+    return latest_model(cfg["paths"]["forecast_models"], bin_hours, kind or cfg["forecast"]["serving_model"])
 
 
 @st.cache_resource(ttl=3600)
@@ -33,10 +34,13 @@ def noaa_hourly() -> pd.DataFrame:
 
 
 @st.cache_data(ttl=3600, show_spinner="Updating the forecast...")
-def forecast_data(feed: str, origin: datetime, bin_hours: int, past_hours: int) -> tuple[pd.DataFrame, int]:
-    """The forecast window around `origin` (an hour, so cached per hour): `past_hours` before it, forecast vs
-    actual, and the horizon after it; with how many of the 8 days before `origin` have data."""
-    saved = forecast_model(bin_hours)
+def forecast_data(
+    feed: str, origin: datetime, bin_hours: int, past_hours: int, kind: str | None = None,
+) -> tuple[pd.DataFrame, int]:
+    """The forecast window of the `kind` model (default: the serving one) around `origin` (an hour, so cached per
+    hour): `past_hours` before it, forecast vs actual, and the horizon after it; with how many of the 8 days
+    before `origin` have data."""
+    saved = forecast_model(bin_hours, kind)
     # Features reach back a week plus a horizon before each bin, and the window starts `past_hours` earlier.
     start = origin - timedelta(hours=past_hours + saved["horizon_hours"] + 168)
     if feed == "Live":

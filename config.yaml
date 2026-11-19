@@ -136,12 +136,20 @@ forecast:
     commercial: [cargo, tanker, passenger, tug_tow]
     all: [cargo, tanker, passenger, tug_tow, pleasure_sail, other]
   horizon_hours: 24              # day-ahead: a bin's features use only bins starting this long before it or earlier
-  model:                         # HistGradientBoostingRegressor, Poisson loss (week 5); fixed, not tuned
-    learning_rate: 0.05
-    max_iter: 200
-    max_leaf_nodes: 15
-    min_samples_leaf: 40
-    l2_regularization: 1.0
+  serving_model: gbt             # the model the Live page uses (one of `models`)
+  models:                        # trained and compared by make train (models/forecast.py make_model); fixed, not tuned
+    gbt:                         # gradient-boosted trees, Poisson loss
+      learning_rate: 0.05
+      max_iter: 200
+      max_leaf_nodes: 15
+      min_samples_leaf: 40
+      l2_regularization: 1.0
+    poisson_glm:                 # Poisson regression: calendar categories, standardized lags with missing flags
+      alpha: 0.01                # L2 penalty; scikit-learn's default 1.0 shrinks the hour-of-day pattern away (set a priori, not tuned on the test days)
+    random_forest:               # averaged trees, Poisson split criterion
+      n_estimators: 300
+      min_samples_leaf: 20
+      max_features: 0.5
 
 # Off-route: a cargo ship or tanker under way where no such ship moved in the training days. Chosen Nov 11 on
 # the test days (74,032 checked reports): 0.21% flagged, 13 ship-days in 15 days; 0.002 deg cells flag 2-8 times
