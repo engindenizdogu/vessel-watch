@@ -30,6 +30,7 @@ make gaps       # find signal gaps in data/clean/, learn shutdown spots, write b
 make gates      # vessels crossing the harbor entrances, in and out, and crossings per hour (the forecast target)
 make baseline   # score the forecast baselines on the test block (needs make gates)
 make train      # train the forecast model, score it against the baselines, save it (needs make gates)
+make evaluate   # detection and false-alert rates of both detectors on injected anomalies
 make offroute   # learn ship lanes from the training days, flag off-route ships on the test days
 ```
 

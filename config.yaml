@@ -17,6 +17,7 @@ paths:
   forecast_models: data/models/forecast  # versioned forecast model files written by make train
   ship_lanes: data/models/ship_lanes.parquet  # cells where cargo ships and tankers move, learned by the off-route job
   offroute: data/offroute        # off-route reports on the test days (Parquet by date)
+  eval: data/eval                # detector evaluation on injected anomalies (make evaluate); never read by training or serving
   crossings: data/crossings      # one row per gate crossing (Parquet by date)
   crossings_hourly: data/crossings_hourly.parquet  # crossings per hour, gate, direction, and vessel group, zeros included
   data_dictionary: docs/DATA_DICTIONARY.md   # shown on the dashboard's Data Dictionary page
@@ -151,6 +152,17 @@ offroute:
   cell_deg: 0.005                # grid cell (about 560 m north-south, 420 m east-west), checked with its 8 neighbours
   min_ships: 1                   # off-route: fewer than this many training ships moved in the cell or a neighbour
   episode_gap_minutes: 30        # flagged reports of one ship this close together are one alert
+
+# Detector evaluation on the test days (make evaluate, models/inject.py): anomalies injected into copies of
+# normal traffic, never into the stored data. One injection per vessel and day, seeded.
+evaluation:
+  seed: 627
+  injections: 200                # per setting (silence length or shift), fewer if not enough candidates
+  gap_minutes: [5, 10, 20, 30, 60, 120]   # silences injected by deleting reports
+  normal_interval_seconds: 360   # only where the vessel reported at least this often around the stretch
+  shift_meters: [100, 250, 500, 1000, 2000]   # sideways shifts of a cargo ship's or tanker's track
+  route_minutes: 10              # length of each shifted stretch
+  route_min_reports: 5           # reports it must have
 
 # Gates: lines across the harbor's entrances; a vessel crossing one is counted in or out. `line` is two
 # [lon, lat] points, `inside` any [lon, lat] point on the harbor side (crossing toward it is "in").

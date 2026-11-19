@@ -311,3 +311,20 @@ def importance_chart(importance: pd.DataFrame) -> alt.Chart:
         )
         .properties(height=34 * len(importance))
     )
+
+
+def detection_chart(rates: pd.DataFrame, x: str, x_title: str) -> alt.LayerChart:
+    """Detection rate (`rate`, 0-1) against an injected setting `x`, one line with points per `series` (in
+    categorical order: blue, orange); with one series there is no legend."""
+    names = list(dict.fromkeys(rates["series"]))
+    color = alt.Color("series:N", title=None, scale=alt.Scale(domain=names, range=[SELECTED, BASELINE][:len(names)]),
+                      legend=alt.Legend(orient="top") if len(names) > 1 else None)
+    base = alt.Chart(rates).encode(
+        x=alt.X(f"{x}:O", title=x_title, axis=alt.Axis(labelAngle=0)),
+        y=alt.Y("rate:Q", title="Detected", scale=alt.Scale(domain=[0, 1]), axis=alt.Axis(format="%")),
+        color=color,
+        tooltip=[alt.Tooltip(f"{x}:O", title=x_title), alt.Tooltip("series:N", title="Vessels"),
+                 alt.Tooltip("rate:Q", title="Detected", format=".0%"), alt.Tooltip("detected:Q", title="Caught"),
+                 alt.Tooltip("injected:Q", title="Injected")],
+    )
+    return alt.layer(base.mark_line(strokeWidth=2), base.mark_point(size=70, filled=True)).properties(height=240)
