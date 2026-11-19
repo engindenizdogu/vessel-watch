@@ -1,5 +1,5 @@
-"""Probe the AISStream live feed over the harbor box: print one example per message type,
-a summary, and save every raw message as JSON lines under data/live_sample/."""
+"""Probe the AISStream live feed over the harbor box (or another area, `--box`): print one example per message
+type, a summary, and save every raw message as JSON lines under data/live_sample/."""
 
 import argparse
 import asyncio
@@ -16,14 +16,15 @@ from dotenv import load_dotenv
 from pipeline.config import ROOT, load_config
 
 
-async def probe(seconds: int, out_path: Path) -> None:
-    """Listen for `seconds`, print examples and a summary, and write raw messages to `out_path`."""
+async def probe(seconds: int, out_path: Path, box: dict[str, float] | None = None) -> None:
+    """Listen for `seconds` over `box` (default: the harbor box), print examples and a summary, and write raw
+    messages to `out_path`."""
     cfg = load_config()
     key = os.environ.get(cfg["live"]["api_key_env"])
     if not key:
         raise SystemExit(f"{cfg['live']['api_key_env']} is not set; add it to .env")
 
-    box = cfg["harbor_bbox"]
+    box = box or cfg["harbor_bbox"]
     subscribe = {
         "APIKey": key,
         "BoundingBoxes": [[[box["lat_min"], box["lon_min"]], [box["lat_max"], box["lon_max"]]]],
@@ -70,13 +71,16 @@ async def probe(seconds: int, out_path: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seconds", type=int, default=120, help="how long to listen")
+    parser.add_argument("--box", type=float, nargs=4, metavar=("LAT_MIN", "LAT_MAX", "LON_MIN", "LON_MAX"),
+                        help="area to listen to instead of the harbor box (e.g. to check coverage elsewhere)")
     args = parser.parse_args()
+    box = dict(zip(["lat_min", "lat_max", "lon_min", "lon_max"], args.box)) if args.box else None
 
     load_dotenv(ROOT / ".env")
     out_dir = load_config()["paths"]["live_sample"]
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    asyncio.run(probe(args.seconds, out_dir / f"aisstream_{stamp}.jsonl"))
+    asyncio.run(probe(args.seconds, out_dir / f"aisstream_{stamp}.jsonl", box))
 
 
 if __name__ == "__main__":

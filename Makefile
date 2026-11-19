@@ -21,7 +21,7 @@ test:
 	uv run pytest
 
 live-probe:
-	uv run python -m ingest.live_probe --seconds $(or $(DURATION),120)
+	uv run python -m ingest.live_probe --seconds $(or $(DURATION),120) $(if $(BOX),--box $(BOX))
 
 live:
 	uv run python -m ingest.live_client

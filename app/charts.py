@@ -33,6 +33,19 @@ TRIANGLE_FONT = {"sdf": True, "fontSize": 64, "buffer": 10, "radius": 12, "cutof
 TRIANGLE_OUTLINE = 7  # atlas pixels: about 1.5 px around the smallest triangles
 
 
+# The map's colors as text, so page text and legends can name a map element in its own color and symbol.
+HEX = {"vessel": "#2a78d6", "gate": "#eb6834", "spot": "#6e6e6e", "alert": "#d03b3b", "focus": "#199e70",
+       "outline": "#808080", "forecast": SELECTED, "actual": ACTUAL, "baseline": BASELINE}
+GLYPH = {"vessel": "▲", "stopped": "●", "gate": "━", "spot": "◯", "alert": "◯", "focus": "▲", "outline": "▭"}
+
+
+def tag(kind: str, text: str, glyph: str | None = None) -> str:
+    """`text` in bold, in the map color of `kind`, after its map symbol (`glyph` overrides it; "" for none).
+    HTML for `st.markdown(..., unsafe_allow_html=True)`."""
+    mark = GLYPH.get(kind, "") if glyph is None else glyph
+    return f'<span style="color:{HEX[kind]};font-weight:600">{mark + " " if mark else ""}{text}</span>'
+
+
 def _triangles(layer_id: str, data: pd.DataFrame | list[dict], fill: list[int], outline: list[int], meters: float,
                min_px: float, max_px: float) -> pdk.Layer:
     """Course triangles (rows with lon, lat, angle): a "▲" character per vessel with its own outline, drawn as a
@@ -189,27 +202,20 @@ def vessel_map(
         map_style=MAP_STYLE,
         map_provider="carto",
     ), height=height, key=key, on_select="rerun" if key else "ignore", selection_mode="single-object")
-    spot_note = (
-        " Gray rings: shutdown spots, berths where several vessels have switched AIS off for an hour or more "
-        "and reappeared in place (learned from the NOAA history), so a vessel going silent there is routine."
-        if has_spots else ""
-    )
-    follow_note = (" Teal: the vessel you are following, at its latest report, and its recent track."
-                   if following else "")
-    vessel_note = (f" Blue triangles: vessels moving at {moving_knots:g} knot or more, pointing along their course; "
-                   "blue dots: vessels stopped, anchored, or moored." if not df.empty else "")
-    click_note = " Click a vessel or a red ring to follow it." if key else ""
-    alert_note = " Red rings: alerts (a vessel gone silent, or a ship off the usual lanes)." if has_alerts else ""
-    gate_note = (
-        " Orange lines: gates across the harbor's entrances, where vessels are counted in and out. The bold one, "
-        "marked \"forecast\", is the gate the arrival forecast is for; the faded ones are counted only."
-        if gates else ""
-    )
-    st.caption(
-        f"Gray outline: the area tracked, New York Harbor and its approaches ({box['lat_min']:.2f} to "
-        f"{box['lat_max']:.2f}° N, {-box['lon_max']:.2f} to {-box['lon_min']:.2f}° W).{vessel_note}{follow_note}{gate_note}{spot_note}{alert_note} "
-        f"Hover over any of them for details.{click_note}"
-    )
+    items = [tag("outline", "Tracked area")]
+    if not df.empty:
+        items += [tag("vessel", "Moving vessel"), tag("vessel", "Stopped", GLYPH["stopped"])]
+    if following:
+        items.append(tag("focus", "Followed vessel"))
+    if gates:
+        items.append(tag("gate", "Gate (bold: forecast)"))
+    if has_spots:
+        items.append(tag("spot", "Shutdown spot"))
+    if has_alerts:
+        items.append(tag("alert", "Alert"))
+    hint = "Hover for details; click a vessel or an alert to follow it." if key else "Hover for details."
+    st.markdown(" &nbsp;·&nbsp; ".join(items), unsafe_allow_html=True)
+    st.caption(f"{hint} Moving: {moving_knots:g} knot or more, pointing along its course.")
 
 
 def hourly_chart(df: pd.DataFrame, selected: str) -> alt.Chart:

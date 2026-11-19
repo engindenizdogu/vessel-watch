@@ -4,9 +4,10 @@ from datetime import datetime, time, timedelta, timezone
 
 import pandas as pd
 import streamlit as st
+from streamlit.delta_generator import DeltaGenerator
 
 from app.alerts import alert_rings, duration, gap_alerts, offroute_alerts
-from app.charts import for_display, forecast_chart, gate_overlay, spots_switch, vessel_map
+from app.charts import for_display, forecast_chart, gate_overlay, spots_switch, tag, vessel_map
 from app.focus import (
     follow_panel, follow_track, followed, map_key, scroll_to_map, selectable_table, take_click,
 )
@@ -27,30 +28,27 @@ GATES = gate_overlay(cfg["gates"]["lines"], RATES, cfg["gates"]["target"]["gate"
 st.title("Live Vessel Traffic")
 t = cfg["gates"]["target"]
 target = RATES[(RATES["gate"] == t["gate"]) & (RATES["direction"] == t["direction"])]["ships"] if not RATES.empty else []
-PER_DAY = f" (about {target.iloc[0]:.0f} a day in the NOAA history)" if len(target) else ""
+PER_DAY = f" (about {target.iloc[0]:.0f} cargo ships and tankers a day)" if len(target) else ""
 
 
-def intro() -> tuple[str, bool]:
-    """The page's description, then the Feed switch and the map's shutdown spot switch; returns both."""
+def intro() -> None:
+    """What the page shows, in short bullets with each map element named in its map color."""
     st.markdown(
-        "Vessel Watch follows ship traffic in New York Harbor using AIS, the position reports that vessels "
-        "broadcast every few seconds to minutes. Live reports from [AISStream](https://aisstream.io/) flow "
-        "through Kafka into Spark Structured Streaming, which cleans them and writes them to Parquet about every "
-        f"{cfg['stream']['trigger_seconds']} seconds. This page reads the Parquet with DuckDB, refreshes every "
-        f"{dash['refresh_seconds']} seconds, and shows each vessel's latest position from the last "
-        f"{dash['recent_minutes']} minutes. The **History** page replays days from "
-        "[NOAA's AIS archive](https://hub.marinecadastre.gov/pages/vesseltraffic), cleaned with the same Spark "
-        "code, and the **Data Dictionary** page explains every column."
+        f"""
+- Live ship positions in New York Harbor from [AISStream](https://aisstream.io/): each {tag("vessel", "vessel")}
+  at its latest report from the last {dash['recent_minutes']} minutes, refreshed every {dash['refresh_seconds']} s.
+- {tag("gate", "Gates")} count vessels entering and leaving the harbor. The bold one, the **sea entrance**, is the
+  gate the arrival forecast is for{PER_DAY}.
+- {tag("alert", "Alerts")} mark vessels that went silent or left the usual shipping lanes.
+- Pipeline: AISStream → Kafka → Spark Structured Streaming → Parquet → DuckDB → Streamlit.
+""",
+        unsafe_allow_html=True,
     )
-    st.markdown(
-        "The orange lines on the map are **gates** across the harbor's entrances: the sea entrance between Sandy "
-        "Hook and Rockaway Point, the Narrows under the Verrazzano Bridge, the East River at Throgs Neck, and the "
-        "Hudson at the George Washington Bridge. Each time a vessel's track crosses one, it is counted in or out. "
-        "The forecast below predicts how many cargo ships and tankers will enter from the sea in the next 24 "
-        f"hours{PER_DAY}, at the sea entrance only (the bold gate); the other gates are counted but not forecast."
-    )
-    st.caption("AISStream → Kafka → Spark Structured Streaming → Parquet (DuckDB for querying) → Streamlit")
-    c1, c2 = st.columns(2, vertical_alignment="bottom")
+
+
+def controls() -> tuple[str, bool, DeltaGenerator, DeltaGenerator]:
+    """The Feed and shutdown spot switches, with two slots for the counts beside them."""
+    c1, c2, c3, c4 = st.columns([1.3, 1, 1, 1.3], vertical_alignment="center")
     feed = c1.radio(
         "Feed", ["Live", "Replay"], horizontal=True, key="feed",
         help="Replay sends NOAA history through the same Kafka topic and Spark job at an accelerated speed "
@@ -58,7 +56,7 @@ def intro() -> tuple[str, bool]:
     )
     with c2:
         show = spots_switch("live_map_spots")
-    return feed, show
+    return feed, show, c3, c4
 
 
 def local(ts: pd.Series) -> pd.Series:
@@ -96,15 +94,16 @@ def forecast_section(feed: str, as_of: datetime) -> None:
     c2.metric(f"Entered in the last {dash['forecast_past_hours']} hours", f"{seen.sum():.0f}" if len(seen) else "n/a",
               help="Counted at the sea entrance gate in the complete bins with data")
     st.altair_chart(forecast_chart(window, dash["timezone"], as_of), width="stretch")
-    source = ("live history (gate crossings found from the stored live reports)" if feed == "Live"
-              else "the NOAA gate counts (the saved model was trained on all NOAA days, the replayed ones too, "
-                   "so this is not a test)")
+    source = (f"live gate crossings, {known} of the last 8 days available" if feed == "Live"
+              else "NOAA gate counts (the model was trained on these days too, so not a test)")
     st.caption(
-        f"Cargo ships and tankers entering the harbor at the sea entrance gate (the bold gate on the map), per "
-        f"{b}-hour bin. Blue: the model's forecast, made from data at least {h} hours older than each bin, so the "
-        f"line before \"now\" shows what was forecast a day earlier. Gray: what actually came in (bins with a "
-        f"feed outage are left out). Data: {source}; {known} of the 8 days before now have data, and the forecast "
-        f"falls back on the time of day and day of the week where they don't. Model: {saved['file']}."
+        f"""
+- {tag("forecast", "Forecast", "━")}: expected cargo ships and tankers entering at the sea entrance, per {b}-hour bin,
+  made a day ahead. Left of "now", it shows what was forecast a day earlier.
+- {tag("actual", "Actual", "▮")}: ships that came in (bins with a feed outage are left out).
+- Data: {source}. Model: {saved['file']} (details on the Models page).
+""",
+        unsafe_allow_html=True,
     )
 
 
@@ -141,15 +140,17 @@ def offroute_table(offroute: pd.DataFrame) -> pd.DataFrame:
 
 
 def alert_header() -> bool:
-    """The alert section's title, rules, and the shutdown-spot switch; returns the switch."""
+    """The alert section's title, the rules in short, and the shutdown-spot switch; returns the switch."""
     st.subheader(f"Alerts in the last {dash['alert_hours']} hours")
     g = cfg["signal_gap"]
     st.markdown(
-        "**Signal gap:** a vessel that was reporting regularly has gone quiet for much longer than usual "
-        f"({g['interval_multiplier']} times its recent interval, and at least {g['min_moving_seconds'] // 60} "
-        f"minutes when moving or {g['min_stopped_seconds'] // 60} when stopped). Gaps across a feed outage, when "
-        "the whole feed went quiet, are dropped. **Off-route:** a cargo ship or tanker under way where no such "
-        "ship moved in the NOAA training days. The Data Dictionary page describes both (Tables 4 and 9)."
+        f"""
+- {tag("alert", "Signal gap")}: a vessel that was reporting regularly went silent much longer than usual
+  ({g['min_moving_seconds'] // 60} min or more moving, {g['min_stopped_seconds'] // 60} min or more stopped).
+- {tag("alert", "Off-route")}: a cargo ship or tanker under way outside the usual shipping lanes.
+- Rules in the Data Dictionary (Tables 4 and 9); detection rates on the Models page.
+""",
+        unsafe_allow_html=True,
     )
     return st.toggle("Show gaps at routine shutdown spots", value=False,
                      help="Berths where vessels routinely switch AIS off (gray rings on the map)")
@@ -183,13 +184,11 @@ def alert_feed(gaps: pd.DataFrame, offroute: pd.DataFrame, show_spots: bool, hid
 
 @st.fragment(run_every=dash["refresh_seconds"])
 def live_page() -> None:
-    """Map on the left, description, feed switch, and counts on the right; forecast, alerts, and the vessel
-    table below. All in one fragment, so the whole page refreshes together."""
+    """Switches and counts, the map, then the forecast, alerts, and the vessel table, in one column. All in one
+    fragment, so the whole page refreshes together."""
     take_click("live", ["vessels", "gaps", "offroute"])
-    left, right = st.columns([3, 2], gap="large")
-    with right:
-        feed, map_spots = intro()
-        counts = st.container()
+    feed, map_spots, count1, count2 = controls()
+    follow_box = st.container()
     minutes = dash["recent_minutes"]
     if feed == "Live":
         glob, as_of, hint = GLOB, datetime.now(timezone.utc).replace(tzinfo=None), "`make live` and `make stream`"
@@ -197,14 +196,16 @@ def live_page() -> None:
         glob, as_of, hint = parquet_glob(REPLAY), latest_report_time(REPLAY), "`make stream RUN=replay` and `make replay`"
     df = latest_positions(glob, minutes, as_of) if as_of else pd.DataFrame()
     if df.empty:
-        counts.info(f"No position reports in the last {minutes} minutes. Are {hint} running?")
-        with left:
-            vessel_map(df, cfg["harbor_bbox"], SPOTS if map_spots else None, GATES, height=dash["map_height_px"],
-                       moving_knots=cfg["signal_gap"]["moving_knots"])
+        st.info(f"No position reports in the last {minutes} minutes. Are {hint} running?")
+        vessel_map(df, cfg["harbor_bbox"], SPOTS if map_spots else None, GATES, height=dash["map_height_px"],
+                   moving_knots=cfg["signal_gap"]["moving_knots"])
         return
+    count1.metric(f"Vessels (last {minutes} min)", len(df))
+    latest = df["ts"].max().tz_localize("UTC").tz_convert(dash["timezone"])
+    count2.metric("Latest report", latest.strftime("%H:%M:%S %Z" if feed == "Live" else "%b %d, %H:%M %Z"))
 
-    # Sections below the map row, in page order; the alert switch is read before the map draws its rings.
-    forecast_box, alert_box, table_box = st.container(), st.container(), st.container()
+    # Sections below the map, in page order; the alert switch is read before the map draws its rings.
+    map_box, forecast_box, alert_box, table_box = st.container(), st.container(), st.container(), st.container()
     with alert_box:
         show_spots = alert_header()
     gaps, offroute = load_alerts(feed, as_of)
@@ -213,18 +214,13 @@ def live_page() -> None:
         hidden_spot_gaps = int(gaps["known_spot"].sum())
         gaps = gaps[~gaps["known_spot"]]
 
-    c1, c2 = counts.columns(2)
-    c1.metric(f"Vessels (last {minutes} min)", len(df))
-    latest = df["ts"].max().tz_localize("UTC").tz_convert(dash["timezone"])
-    c2.metric("Latest report", latest.strftime("%H:%M:%S %Z" if feed == "Live" else "%Y-%m-%d %H:%M %Z"))
-
     mmsi, track = followed("live"), None
     if mmsi is not None:
         track = follow_track(glob, mmsi, as_of, dash["alert_hours"], dash["track_minutes"])
-        with counts:
+        with follow_box:
             follow_panel("live", mmsi, track, dash["timezone"], dash["alert_hours"])
     shown = for_display(df, dash["timezone"])
-    with left:
+    with map_box:
         vessel_map(shown, cfg["harbor_bbox"], SPOTS if map_spots else None, GATES, alert_rings(gaps, offroute),
                    height=dash["map_height_px"], track=track,
                    moving_knots=cfg["signal_gap"]["moving_knots"], key=map_key("live"))
@@ -240,4 +236,5 @@ def live_page() -> None:
         selectable_table("live", "vessels", newest, newest["mmsi"])
 
 
+intro()
 live_page()
