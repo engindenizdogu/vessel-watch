@@ -1,28 +1,28 @@
 # NY Harbor Vessel Traffic Analytics
 
-**Identity:** You are a pair-programming assistant helping Deniz build a big data analytics app for a course project (AAI 627, due first week of December 2026).
+**Identity:** You are a pair-programming assistant helping Deniz build a big data analytics app for a course project (AAI 627, due December 11, 2026).
 **Goal:** A Spark and Kafka pipeline that cleans historical NOAA AIS data and a live AIS feed, forecasts hourly vessel arrivals in New York Harbor, flags signal-gap and off-route anomalies, and shows results on a Streamlit dashboard.
 **Plan:** See `docs/PROJECT_PLAN.md` for scope, definitions, architecture, schedule, and checkpoints. Treat it as the source of truth; ask before changing scope.
 
 ## Stack
 - Python 3.11, Apache Spark 3.5.9 (PySpark, local mode), Java 17
-- Apache Kafka 4.3 (single broker, KRaft, Docker Compose); topic `ais.raw` keyed by MMSI, 3 partitions; optional `ais.alerts`; producers use `confluent-kafka`, the live feed is AISStream over `websockets`
+- Apache Kafka 4.3 (single broker, KRaft, Docker Compose); topic `ais.raw` keyed by MMSI, 3 partitions; producers use `confluent-kafka`, the live feed is AISStream over `websockets`
 - Parquet (partitioned by date), DuckDB (read-only serving queries over Parquet), rounded lat/lon grid (geospatial)
-- pandas (forecast target, lags, baselines), scikit-learn (forecast models: gradient-boosted trees, Poisson regression, random forest; isolation forest comparison), Streamlit with pydeck and Altair (dashboard), FastAPI (API, planned)
+- pandas (forecast target, lags, baselines), scikit-learn (forecast models: gradient-boosted trees, Poisson regression, random forest; isolation forest comparison), Streamlit with pydeck and Altair (dashboard; no separate API)
 - pytest, Makefile, `uv`
 - Hosting: one Azure VM (Standard_B2s, Azure for Students credit) runs the live side for the public demo at https://vessel-watch.northcentralus.cloudapp.azure.com (setup in `docs/DEPLOY.md`); batch jobs and training stay on the laptop
 
 Pin dependency versions. Spark, Java, Python, and the Kafka connector (`spark-sql-kafka-0-10_2.12:<spark version>`) must match.
 
 ## Repository Layout
-`ingest/` (NOAA download, live producer, replay producer), `pipeline/` (shared cleaning and features, batch and stream jobs, training sink), `models/` (forecast, anomalies, injection), `api/`, `app/`, `tests/`, `data/` (git-ignored).
+`ingest/` (NOAA download, live producer, replay producer), `pipeline/` (shared cleaning and features, batch and stream jobs, training sink), `models/` (forecast, anomalies, injection), `app/`, `tests/`, `data/` (git-ignored).
 
 ## Commands
 Makefile targets. Keep these working and update this section as they are added or change.
 
 Available now:
 - `make env`: create `.venv` with uv, install pinned dependencies (`pyproject.toml`, `uv.lock`), create `data/` folders
-- `make kafka-up` / `make kafka-down`: start or stop the broker (Docker Compose) and create the topics
+- `make kafka-up` / `make kafka-down`: start or stop the broker (Docker Compose) and create the topic
 - `make test`: run pytest
 - `make live-probe [DURATION=120] [BOX="LAT_MIN LAT_MAX LON_MIN LON_MAX"]`: listen to the live feed over the harbor box (or `BOX`), print sample messages and a summary, save raw JSON lines to `data/live_sample/`
 - `make live`: run the live producer (AISStream over the harbor box to `ais.raw`, keyed by MMSI) until Ctrl+C; needs `make kafka-up` and `AISSTREAM_API_KEY` in `.env`
@@ -42,9 +42,6 @@ Available now:
 - `make offroute`: learn ship lanes from the training days (`split.test_start`) into `data/models/ship_lanes.parquet` (read by `make stream`, which then writes off-route reports to its serving folder) and flag off-route reports on the test days into `data/offroute/` (Parquet by date), printing the alert rate and the alerts
 - `make profile`: profile `data/clean/` with DuckDB (traffic per hour, report intervals by status, implied speeds) and write `docs/DATA_PROFILE.md`
 
-Planned:
-- `make api`: start FastAPI
-
 ## Architecture Rules
 1. **One code path.** Cleaning and feature logic live in `pipeline/clean.py` and `pipeline/features.py` and are imported by the batch job, the streaming job, and training. Never duplicate them (avoids training-serving skew).
 2. **Live and replay share one topic and one consumer.** Both producers emit the same message schema (timestamp, MMSI, vessel name, lat, lon, speed over ground, course over ground, heading, vessel type, status).
@@ -56,7 +53,7 @@ Planned:
 8. **Handle nulls explicitly.** In Spark, `when(null < x)` is not true and silently falls through to `otherwise`; check windows with too few rows before alerting.
 9. **Pre-filter geospatially.** Apply the harbor bounding box before gate and grid checks and avoid row-wise Python UDFs on large data. Use a rounded lat/lon grid from native Spark expressions and map geofences to grid cells once, offline.
 10. **Per-vessel streaming state uses `applyInPandasWithState`.** Streaming has no `lag` or row-based windows; gaps fire from an event-time timeout with a watermark. Run one source (replay or live) at a time, each with its own checkpoint.
-11. **The streaming job writes Parquet, never DuckDB.** DuckDB allows one writer process; the API reads the Parquet through DuckDB read-only.
+11. **The streaming job writes Parquet, never DuckDB.** DuckDB allows one writer process; the dashboard reads the Parquet through DuckDB read-only.
 
 ## Data and Security
 - Never commit raw data, Parquet outputs, Spark checkpoints, or `data/`.

@@ -1,6 +1,6 @@
 # NY Harbor Vessel Traffic Analytics: Project Plan
 
-Course project for AAI 627 Big Data Analytics for Engineering Design (Fall 2026), Option 1: build a big data analytics app. Due in the first week of December 2026 (exact date unconfirmed).
+Course project for AAI 627 Big Data Analytics for Engineering Design (Fall 2026), Option 1: build a big data analytics app. Due December 11, 2026 (confirmed Nov 19; report format not decided yet).
 
 ## 1. Summary
 
@@ -21,6 +21,7 @@ Analytics tasks covered: data cleaning, time-series forecasting, anomaly detecti
 - Collision avoidance, ETA prediction for individual vessels, or anything safety-critical.
 - Production deployment, multi-node Spark clusters, or Kubernetes. (One small demo server for the public link is in scope since Nov 11; see week 4.)
 - Online (continuous) model learning and model-registry tooling.
+- A separate API service (FastAPI, dropped Nov 19: nothing but the dashboard reads the results, and it reads the Parquet through DuckDB directly) and an alerts topic in Kafka (`ais.alerts`, dropped Nov 19: no consumer; alerts go to Parquet and the dashboard polls every 30 s). Both are future work if another client appears.
 
 ## 3. Definitions (draft, finalize in week 1 from the data profile)
 
@@ -60,36 +61,37 @@ flowchart TB
     end
 
     subgraph proc["Streaming"]
-        stream["Spark Structured Streaming<br/>clean, features, forecast, alerts"]
+        stream["Spark Structured Streaming<br/>clean, signal gaps, off-route"]
         sink["Training sink<br/>own checkpoint"] --> history[("Live history Parquet")]
     end
 
     subgraph serve["Serving"]
-        serving[("Serving Parquet<br/>positions, forecasts, alerts")] --> duck["DuckDB<br/>read-only"]
-        duck --> api["FastAPI"] --> ui["Streamlit dashboard"]
+        serving[("Serving Parquet<br/>positions, alerts")] --> duck["DuckDB<br/>read-only"]
+        duck --> ui["Streamlit dashboard<br/>forecast with the saved model"]
     end
 
     clean --> replay
     kafka --> stream --> serving
     kafka --> sink
-    model -. loaded by .-> stream
+    history --> ui
+    model -. loaded by .-> ui
 ```
 
 Three paths share one cleaning and feature module (`pipeline/clean.py`, `pipeline/features.py`):
 1. **Historical:** NOAA files are cleaned in batch into Parquet, which feeds offline training and the replay producer.
-2. **Streaming:** the live and replay producers write the same message schema to `ais.raw`; one Spark streaming job cleans it, scores it with the trained model, and writes results to serving Parquet.
-3. **Serving:** DuckDB reads the serving Parquet read-only; FastAPI and Streamlit sit on top.
+2. **Streaming:** the live and replay producers write the same message schema to `ais.raw`; one Spark streaming job cleans it, runs both detectors, and writes positions and alerts to serving Parquet.
+3. **Serving:** the Streamlit dashboard reads the serving Parquet through DuckDB (read-only), and once an hour forecasts the next 24 hours with the saved model from the gate crossings in live history. Training never runs on the server; the model files are copied there.
 
 | Component | Role |
 | :-- | :-- |
 | Live producer | Connects to the AIS WebSocket and publishes each message to `ais.raw` |
 | Replay producer | Reads clean Parquet and publishes at accelerated speed; makes demos and anomaly tests reproducible |
-| Kafka | Single broker, one topic `ais.raw` (3 partitions, key = MMSI), optional `ais.alerts` |
-| Spark Structured Streaming | Consumes `ais.raw`, applies the **same cleaning and feature code** as the batch job, writes positions, forecasts, and alerts to serving Parquet |
+| Kafka | Single broker, one topic `ais.raw` (3 partitions, key = MMSI) |
+| Spark Structured Streaming | Consumes `ais.raw`, applies the **same cleaning code** as the batch job and the same detector rules, writes positions and alerts to serving Parquet |
 | Training sink | A second streaming query with its own checkpoint (Spark tracks Kafka offsets in checkpoints, not consumer groups) that stores live history as Parquet for later retraining |
 | Offline training | Reads features built from clean historical Parquet with the shared `features.py`; never reads Kafka |
 | DuckDB | Queries the serving Parquet read-only. DuckDB allows one writer process, so the streaming job never writes to it directly |
-| FastAPI and Streamlit | Thin API and dashboard |
+| Streamlit | Dashboard: live map and alerts, the forecast (the saved model applied to live history with the shared `features.py`), model and detector results, history |
 
 **Streaming design notes**
 - Structured Streaming does not support row-based window functions such as `lag`. Signal gaps and arrivals need per-vessel state: use `applyInPandasWithState` grouped by MMSI, with an event-time timeout and a watermark. A gap is the absence of messages, so the timeout is what fires the alert.
@@ -116,10 +118,10 @@ Three paths share one cleaning and feature module (`pipeline/clean.py`, `pipelin
 | Geospatial | Rounded lat/lon grid built with native Spark expressions; no polygon library (Shapely was removed Nov 12: no polygons since the terminals were dropped) | Pre-filter by bounding box. Open-source Spark has no built-in H3, so `h3` would run as a row-wise Python UDF |
 | Forecasting | Spark aggregation, then pandas for the target, lags, and baselines; scikit-learn models compared (Nov 19): `HistGradientBoostingRegressor` with a Poisson loss (served), `PoissonRegressor`, `RandomForestRegressor` | After aggregation the data is a few thousand bins, so Spark MLlib adds nothing; the trees handle missing lag features natively. Classical alternatives: SARIMAX, autoregressive Poisson |
 | Anomaly detection | Signal-gap rule as plain pandas in `models/gaps.py`, run per vessel with `groupBy(...).applyInPandas` in batch and `applyInPandasWithState` in streaming, so both use the same code. Off-route: grid of cells where ships moved on the training days (ship lanes), joined in Spark; optional isolation forest | See streaming design notes in section 4 |
-| API and UI | Streamlit with pydeck maps and Altair charts, reading Parquet through DuckDB; pages Live, Models, History, Data Dictionary; FastAPI planned (`api/` is still empty) | |
+| API and UI | Streamlit with pydeck maps and Altair charts, reading Parquet through DuckDB; pages Live, Models, History, Data Dictionary; no separate API (FastAPI dropped Nov 19) | |
 | Orchestration | Scripts and a Makefile | No Airflow |
 | Tooling | `uv`, Git, pytest, Docker Compose | |
-| Hosting | One Azure VM (Standard_B2s, Ubuntu 24.04) for the live side, paid from the Azure for Students credit; HTTPS web server in front of Streamlit (Caddy planned) | Added Nov 11; see week 4. Batch jobs and training stay on the laptop |
+| Hosting | One Azure VM (Standard_B2s, Ubuntu 24.04) for the live side, paid from the Azure for Students credit; HTTPS through Caddy in front of Streamlit (Let's Encrypt certificate) | Added Nov 11; see week 4. Batch jobs and training stay on the laptop |
 
 **Data sources** (links and verified details in `SOURCES.md`)
 - Historical: NOAA / BOEM MarineCadastre AIS archive (large daily files; start with a limited date range). Verify current download format and column names.
@@ -130,12 +132,13 @@ Three paths share one cleaning and feature module (`pipeline/clean.py`, `pipelin
 | Week | Dates | Focus | Status |
 | :-- | :-- | :-- | :-- |
 | 1 | Oct 19-25 | Data access, definitions, first preprocessing | Done; arrival and off-route definitions moved to weeks 3 and 4 |
-| 2 | Oct 26-Nov 1 | Kafka setup, live ingestion, dashboard skeleton, historical pipeline | Done; screenshot for the deliverable pending |
+| 2 | Oct 26-Nov 1 | Kafka setup, live ingestion, dashboard skeleton, historical pipeline | Done |
 | 3 | Nov 2-8 | More history, signal gap, gates, live history | Done Nov 6; replay feed, streaming gap detector, baseline, and AISStream terms moved to week 4 |
 | 4 | Nov 9-15 | Replay feed, streaming gaps, baseline, off-route | Anomaly evaluation moved to week 5; forecast model training moved to week 5 (Nov 11) |
 | 5 | Nov 16-22 | Forecast model, dashboard, integration, anomaly evaluation | Mostly done Nov 19; open: final retrain on the full download, demo server update; feature freeze moved to week 6 (Nov 19) |
 | 6 | Nov 23-29 | Final checks and writeup | |
 | 7 | Nov 30-Dec 6 | Buffer week | |
+| 8 | Dec 7-11 | Submission (due Dec 11) | |
 
 **Week 1 (Oct 19-25): Data access, definitions, first preprocessing**
 - OK Project repo and environment setup
@@ -146,7 +149,7 @@ Three paths share one cleaning and feature module (`pipeline/clean.py`, `pipelin
 Moved live ingestion and the dashboard skeleton here from weeks 3 and 5: the week 2 course deliverable is a screenshot of the app.
 - OK Kafka broker and Spark pipeline
 - OK Live Kafka producer on the live AIS feed
-- OK Dashboard skeleton: live map of latest vessel positions, reading serving Parquet through DuckDB (FastAPI added later)
+- OK Dashboard skeleton: live map of latest vessel positions, reading serving Parquet through DuckDB (a FastAPI layer was planned, dropped Nov 19)
 - OK Shared cleaning module and batch cleaning job on the historical sample
 
 **Week 3 (Nov 2-8): More history, signal gap, gates, live history**
@@ -178,17 +181,28 @@ The heaviest week; listed in dependency order. The baseline and the AISStream te
 - OK Optional: isolation forest compared on the same injected set (moved from week 4). Done Nov 19 in `make evaluate` (`models/isoforest.py`): one forest per detector, fitted on 14 random training days (signal gaps: silence after each report, the vessel's median recent interval, their ratio, speed; off-route: position, course, speed) and given the rule's alert budget, so it flags as many unmodified test reports as the rule raised (2,664 gaps; 0 off-route reports). It catches far less: signal gaps 0% at 5-10 min, 2% at 20-30 min, 4% at 60 min, 10% at 120 min (rule: 26-32%, then 96-98%, all states); off-route 0% at every shift (rule: 43% at 1 km, 80% at 2 km). Its budget goes to unusual combinations rather than the behavior asked about: most of its top-scored reports are slow-reporting stopped vessels quiet for 8-24 min. The silence-to-usual ratio was added to give it a fair chance (a 60-min silence of a moving 1-min reporter rose from about the 12,000th to the 3,700th most anomalous test report), still outside the budget. Shown on the Models page
 - OK Open-sea focus checked and rejected (Nov 19, see the Harbor area definition): AISStream does not cover the open sea, so the box stays as it is
 
+**Additions (Nov 20-22, before week 6)**
+Agreed Nov 19, to be done before the feature freeze. Not started.
+- Rolling-origin evaluation of the forecast (listed as "if time allows" in the evaluation plan): test on each late block in turn, training only on the days before it, and report the mean and spread of each model's error against the baselines. One test block cannot separate models whose scores differ by thousandths
+- Forecast ranges: every model predicts a Poisson mean, which implies a range (for example 80%: 0 to 3 ships); show it as a band on the forecast chart and check its coverage on the test days (about 80% of actual counts should fall inside)
+- Tides as a forecast feature: the largest ships often time their passage through Ambrose Channel with the tide. NOAA tide predictions for Sandy Hook (CO-OPS) are known in advance, so a day-ahead forecast may use them without leakage. Test whether tide phase or height improves on the time-of-day profile; report it either way
+- Port stay times: pair each cargo ship's and tanker's inbound and outbound crossings at the sea entrance to measure how long they stay in port, and show the distribution by vessel group on the dashboard
+
 **Week 6 (Nov 23-29): Final checks and writeup**
 - Feature freeze (moved from week 5 on Nov 19), after the download finishes and the final retrain: move the test start to the late-2024 blocks, re-run gates, gaps, offroute, baseline, train, and evaluate, record the results, then push and deploy
 - Results, architecture diagram, rehearsed demo
+- Optional (added Nov 19), before the feature freeze: the stream writes each hour's forecast to serving Parquet and keeps them, so the dashboard only displays them and the live-weeks test scores the forecasts as they were made rather than recomputed. Not for resources: the forecast is hourly, cached, and small (13 MB of model files), so moving it saves almost nothing; the gain is the record of forecasts and the architecture matching the plan. Replay and the Models page's live comparison would still compute in the dashboard
 - Forecast scored on live weeks (added Nov 19): the model trained on NOAA and the baselines scored on live history from the VM (`data/live/history/`, copied to the laptop with rsync), to check whether the forecast holds on the AISStream feed the demo shows. `make gates` gets the live history as an alternative input (same crossing and outage code). Live days stay out of training: a different source (receiving stations may downsample), a few weeks against 2023-2024, and holes from feed or server downtime break the 7-day lags
 
 **Week 7 (Nov 30-Dec 6): Buffer week**
-- Final fixes and submission
+- Final fixes
+
+**Week 8 (Dec 7-11): Submission**
+- Submit by Dec 11
 
 Notes:
 - Thanksgiving is Nov 26, so week 6 is a light week. Aim to be demo-ready by about Nov 25.
-- The buffer ends Dec 6; confirm the real due date, since it may fall earlier in that week.
+- Due Dec 11 (confirmed Nov 19): week 7 is buffer, week 8 leaves a few days before submission.
 - The dashboard skeleton (week 2) runs on live data; extend it during weeks 3 and 4 so week 5 is integration, not construction.
 
 ## 7. Checkpoints (go/no-go gates)
@@ -226,7 +240,7 @@ Notes:
 | Geospatial joins are slow | Pre-filter by bounding box; use a rounded lat/lon grid (shutdown spots, off-route) and vectorized line tests (gates) |
 | Signal gaps dominated by expected behavior (ferries and tour boats switching AIS off at the dock; ships at berth going quiet for hours) | Done Nov 6: gaps that start at a learned shutdown spot are labeled `known_spot` (87% of berth shutdowns on the time split) and the spots are drawn on the dashboard maps; show unlabeled gaps by default. Spots seen in only one vessel's history are not learned yet; more history adds them |
 | Stateful streaming (gaps, arrivals) is harder than batch | Get the batch version right first with tests, then port the same rule to `applyInPandasWithState` |
-| DuckDB lock errors between writer and API | Streaming writes Parquet only; the API reads it through DuckDB read-only |
+| DuckDB lock errors between writer and readers | Streaming writes Parquet only; the dashboard reads it through DuckDB read-only |
 | Dashboard consumes the schedule | Use Streamlit; build the skeleton on mock data early |
 | Training-serving skew | One shared feature module imported by batch, streaming, and training |
 
@@ -269,8 +283,6 @@ vessel-watch/
     gaps.py                 # signal-gap rule shared by batch and streaming
     offroute.py
     inject.py               # synthetic anomaly injection (evaluation only)
-  api/
-    main.py
   app/
     dashboard.py            # entry point and navigation
     live.py, model_page.py, history.py, dictionary.py   # pages (model_page, not models: app/ is on the import path)
@@ -283,8 +295,8 @@ vessel-watch/
 
 ## 11. Open Questions
 
-1. Exact due date and any earlier checkpoints (proposal, midterm demo). Known so far: a week 2 deliverable needs a screenshot of the app.
-2. Is a written report or presentation a separate deliverable, and what format?
+1. Exact due date and any earlier checkpoints (proposal, midterm demo). Answered Nov 19: due Dec 11; the week 2 screenshot deliverable is done.
+2. Is a written report or presentation a separate deliverable, and what format? Not decided yet (Nov 19).
 3. Does the chosen live feed cover New York Harbor, and what are its rate limits and terms? Coverage confirmed. Measured Nov 6 (14:00-16:00 UTC, 273 Class A vessels): a vessel reports about every 3 minutes (median 180 s, slowest 10% over 742 s), against about once a minute in NOAA's archive. On Nov 11 the maintainers confirmed that both a per-second update limit and station downsampling exist. A side-by-side test (Nov 12, night, 10 min: whole box against a 6-vessel filter) gave identical reports, so our subscription is not throttled at that load; the sparse rate is upstream. A daytime rerun would check busy hours. No published terms of service (see `docs/SOURCES.md`).
 4. Which geofences have enough traffic to forecast hourly arrivals? Answered Nov 6: none really (0.28 per hour at the busiest terminal); the forecast moved to gate crossings at the sea entrance.
 5. Spark MLlib or scikit-learn/LightGBM for the forecast (state the reason in the report)? Answered Nov 19: scikit-learn (see the tech stack).

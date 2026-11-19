@@ -12,7 +12,6 @@ kafka-up:
 	docker compose up -d
 	@until $(KAFKA_TOPICS) --list >/dev/null 2>&1; do echo "waiting for Kafka..."; sleep 2; done
 	$(KAFKA_TOPICS) --create --if-not-exists --topic ais.raw --partitions 3 --replication-factor 1
-	$(KAFKA_TOPICS) --create --if-not-exists --topic ais.alerts --partitions 3 --replication-factor 1
 
 kafka-down:
 	docker compose down
