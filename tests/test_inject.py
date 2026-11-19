@@ -66,3 +66,17 @@ def test_no_anchor_before_the_vessel_has_been_seen_reporting_for_the_window():
     short = vessel(1, hours=0.5)  # 30 minutes of reports: a 20-minute silence fits only after the first 15
     anchors = pick_gap_anchors(short, 10, 50, ENDS, 360, np.random.default_rng(1), 1.0, 900)
     assert (anchors["anchor_ts"] >= pd.Timestamp("2024-07-01 06:15")).all()
+
+
+def test_isolation_forest_points_and_budget():
+    from models.isoforest import GAP_FEATURES, budget_threshold, gap_points
+    reports = vessel(1, every_s=60, hours=1)
+    reports = reports[reports["ts"] != pd.Timestamp("2024-07-01 06:30")]  # one 2-minute interval
+    points = gap_points(reports, 10)
+    assert len(points) == len(reports) - 2  # the first has no earlier interval, the last no next report
+    at = points[points["ts"] == pd.Timestamp("2024-07-01 06:29")].iloc[0]
+    assert np.isclose(np.expm1(at["log_silence_s"]), 120) and np.isclose(np.expm1(at["log_median_s"]), 60)
+    assert np.isclose(at["log_ratio"], at["log_silence_s"] - at["log_median_s"]) and list(points.columns[2:]) == ["log_silence_s", "log_median_s", "sog", "log_ratio"]
+    assert set(GAP_FEATURES) <= set(points.columns)
+    scores = np.array([0.1, 0.5, 0.3, 0.9])
+    assert budget_threshold(scores, 2) == 0.5 and (scores >= budget_threshold(scores, 0)).sum() == 0

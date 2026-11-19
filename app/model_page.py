@@ -166,6 +166,25 @@ def evaluation() -> dict | None:
     return json.loads(path.read_text()) if path.exists() else None
 
 
+def forest_table(rule: list[dict], forest: list[dict] | None, setting: str, label: str, budget: int | None) -> None:
+    """The rule's detection rate beside the isolation forest's, per injected setting (all vessel states together),
+    when `make evaluate` has scored the forest."""
+    if not forest:
+        return
+    def rates(rows: list[dict]) -> pd.Series:
+        t = pd.DataFrame(rows).groupby(setting)[["detected", "injected"]].sum()
+        return t["detected"] / t["injected"]
+    table = pd.DataFrame({"Rule": rates(rule), "Isolation forest": rates(forest)}).rename_axis(label)
+    st.markdown("**Against an isolation forest**")
+    st.dataframe((table * 100).round(0).astype(int).astype(str) + "%", width="stretch")
+    notes(f"""
+- An isolation forest learns what normal reports look like from 14 training days and flags the easiest to isolate.
+- Same alert budget as the rule: it may flag {budget:,} unmodified test reports, as many as the rule raised.
+- It finds unusual combinations, not unusual behavior: its budget goes mostly to slow-reporting stopped vessels,
+  so the rule, built for the question, catches far more.
+""")
+
+
 def detectors_tab() -> None:
     bullets(f"""
 - Both {tag("alert", "detectors")} are rules (Live page, Data Dictionary).
@@ -210,6 +229,9 @@ def detectors_tab() -> None:
 - Silences planted at a berth where vessels routinely switch AIS off are detected but hidden as routine.
 """)
 
+    forest_table(gap["detection"], gap.get("forest_detection"), "minutes", "Silence (minutes)",
+                 gap["unmodified"].get("forest_budget"))
+
     st.subheader("Off-route")
     m1, m2, m3 = st.columns(3)
     by_shift = {r["meters"]: r for r in route["detection"]}
@@ -226,6 +248,8 @@ def detectors_tab() -> None:
 - The lanes ({o['cell_deg']}° cells, about 500 m, plus neighbours) tolerate about a kilometre of detour:
   smaller ones are not caught, and in exchange normal traffic raised no alerts.
 """)
+    forest_table(route["detection"], route.get("forest_detection"), "meters", "Sideways shift (meters)",
+                 route["unmodified"].get("forest_budget"))
     st.caption(f"Test days from {e['test_start']}; seed {s['seed']}.")
 
 

@@ -163,6 +163,9 @@ evaluation:
   shift_meters: [100, 250, 500, 1000, 2000]   # sideways shifts of a cargo ship's or tanker's track
   route_minutes: 10              # length of each shifted stretch
   route_min_reports: 5           # reports it must have
+  isolation_forest:              # comparison model for both detectors, given the rule's alert budget
+    train_days: 14               # training days sampled to fit it (seeded)
+    max_rows: 300000             # points sampled from those days
 
 # Gates: lines across the harbor's entrances; a vessel crossing one is counted in or out. `line` is two
 # [lon, lat] points, `inside` any [lon, lat] point on the harbor side (crossing toward it is "in").
