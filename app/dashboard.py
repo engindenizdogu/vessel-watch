@@ -1,4 +1,4 @@
-"""Streamlit entry point: the masthead, the page buttons, and navigation between the pages (Overview first)."""
+"""Streamlit entry point: the masthead, the page buttons, and navigation between the pages (Live opens first)."""
 
 import streamlit as st
 
@@ -21,7 +21,8 @@ lon = f"{chart_degrees(box['lon_min'], 'E', 'W')} to {chart_degrees(box['lon_max
 # Content capped at `page_max_width_px` and centered. The masthead is set like a chart's title block, with the
 # chart border's minute scale (alternating navy and white minutes, each split into fifths) along its foot; its
 # colors are fixed, so it reads the same in the light and dark themes. The map's own Fullscreen button (Streamlit
-# shows it above the map on hover only) is pinned inside the map's top-right corner, like a map control.
+# shows it above the map on hover only) is pinned inside the map under its zoom buttons, and both are white with
+# dark icons in either theme, since the base map is always light.
 st.html(f"""<style>
 [data-testid="stMainBlockContainer"] {{
     max-width: {cfg["dashboard"]["page_max_width_px"]}px; margin: 0 auto;
@@ -57,12 +58,20 @@ st.html(f"""<style>
     border: 1px solid rgba(18, 48, 77, 0.3); border-radius: 0.4rem; overflow: hidden;
 }}
 [data-testid="stDeckGlJsonChart"] [data-testid="stElementToolbar"] {{
-    opacity: 1 !important; top: 0.5rem !important; right: 0.5rem !important; padding: 0 !important; z-index: 2;
+    opacity: 1 !important; top: 80px !important; right: 13px !important; padding: 0 !important; z-index: 2;
 }}
 [data-testid="stDeckGlJsonChart"] [data-testid="stElementToolbarButtonContainer"] {{
-    background: #ffffff; border-radius: 0.35rem; box-shadow: 0 1px 4px rgba(18, 48, 77, 0.35);
+    padding: 0; gap: 0; background: #ffffff; border-radius: 4px; box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.1);
 }}
-[data-testid="stDeckGlJsonChart"] [data-testid="stElementToolbarButton"] button {{ color: #12304d; }}
+[data-testid="stDeckGlJsonChart"] [data-testid="stElementToolbarButton"] button {{
+    width: 29px; height: 29px; padding: 0; color: #333333;
+}}
+[data-testid="stDeckGlJsonChart"] .mapboxgl-ctrl-group,
+[data-testid="stDeckGlJsonChart"] .mapboxgl-ctrl-group button {{ background-color: #ffffff !important; }}
+[data-testid="stDeckGlJsonChart"] .mapboxgl-ctrl-group span {{ filter: none !important; }}
+[data-testid="stDeckGlJsonChart"] .mapboxgl-ctrl-group button + button {{ border-top-color: #dddddd !important; }}
+[data-testid="stDeckGlJsonChart"] [data-testid="stElementToolbarButton"] button:hover,
+[data-testid="stDeckGlJsonChart"] .mapboxgl-ctrl-group button:hover {{ background-color: #e3ebf1 !important; }}
 </style>""")
 st.html(f"""<div class="vw-mast">
   <div>
@@ -74,8 +83,8 @@ st.html(f"""<div class="vw-mast">
 </div>
 <div class="vw-scale"></div>""")
 
-overview = st.Page("overview.py", title="Overview", icon=":material/explore:", default=True)
-live = st.Page("live.py", title="Live", icon=":material/sensors:")
+overview = st.Page("overview.py", title="Overview", icon=":material/explore:")
+live = st.Page("live.py", title="Live", icon=":material/sensors:", default=True)  # opens first; Overview is left of it
 model = st.Page("model_page.py", title="Models", icon=":material/model_training:")
 history = st.Page("history.py", title="History", icon=":material/history:")
 dictionary = st.Page("dictionary.py", title="Data Dictionary", icon=":material/menu_book:")

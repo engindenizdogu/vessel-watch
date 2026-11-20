@@ -68,6 +68,11 @@ history:
   blocks: 30                     # random blocks; raising this keeps the blocks already drawn
   block_days: 14                 # 7 days of lag history plus 7 days with a "same hour last week" value
   seed: 627                      # fixed so the sample is reproducible
+  skip_days:                     # NOAA zips that are damaged at the source (unzip fails on a fresh download)
+    - 2024-10-18
+    - 2024-10-19
+    - 2024-11-12
+    - 2024-11-29
 
 kafka:
   bootstrap_servers: localhost:9092

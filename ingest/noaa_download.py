@@ -8,6 +8,7 @@ import argparse
 import shutil
 import time
 import zipfile
+import zlib
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -23,6 +24,10 @@ def file_url(pattern: str, day: date) -> str:
 
 class SlowDownload(Exception):
     """The connection fell below the configured speed floor."""
+
+
+class CorruptArchive(Exception):
+    """The downloaded zip is complete but does not unpack (some NOAA files are damaged at the source)."""
 
 
 def _fetch(url: str, path: Path, offset: int, min_bytes_per_s: float, window_s: float) -> int:
@@ -73,13 +78,18 @@ def download_day(url: str, csv_path: Path, noaa: dict) -> None:
         raise RuntimeError(f"{url}: incomplete after {noaa['max_reconnects']} reconnects")
 
     tmp_csv = csv_path.with_suffix(".csv.part")
-    with zipfile.ZipFile(zip_path) as zf:
-        members = [m for m in zf.namelist() if m.endswith(".csv")]
-        if len(members) != 1:
-            raise RuntimeError(f"expected one CSV in {url}, found {members}")
-        # Copy the member to our own file name instead of extracting, so archive paths are never trusted.
-        with zf.open(members[0]) as src, open(tmp_csv, "wb") as dst:
-            shutil.copyfileobj(src, dst)
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            members = [m for m in zf.namelist() if m.endswith(".csv")]
+            if len(members) != 1:
+                raise RuntimeError(f"expected one CSV in {url}, found {members}")
+            # Copy the member to our own file name instead of extracting, so archive paths are never trusted.
+            with zf.open(members[0]) as src, open(tmp_csv, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+    except (zipfile.BadZipFile, zlib.error, EOFError) as e:
+        tmp_csv.unlink(missing_ok=True)
+        zip_path.unlink()
+        raise CorruptArchive(f"{url}: {e}") from e
     tmp_csv.rename(csv_path)
     zip_path.unlink()
 

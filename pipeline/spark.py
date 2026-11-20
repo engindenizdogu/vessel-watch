@@ -20,6 +20,9 @@ def get_spark(
         .config("spark.sql.session.timeZone", "UTC")
         .config("spark.sql.shuffle.partitions", shuffle_partitions or cfg["spark"]["shuffle_partitions"])
         .config("spark.ui.showConsoleProgress", False)  # progress bars garble the row-count logs
+        # PySpark 3.5's applyInPandasWithState serializer pads batches with all-NA rows, which pandas 2.2 warns
+        # about on every micro-batch; the padding is Spark's own and harmless.
+        .config("spark.executorEnv.PYTHONWARNINGS", "ignore::FutureWarning:pyspark.sql.pandas.serializers")
     )
     if packages:
         builder = builder.config("spark.jars.packages", ",".join(packages))

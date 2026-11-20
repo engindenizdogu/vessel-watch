@@ -60,7 +60,7 @@ To deploy a branch that is not merged yet, add `-b BRANCH` to the clone. `make e
 
 ## 4. Copy the data (from the laptop)
 
-The History page and the map layers read the cleaned NOAA days and the learned tables, which are not in git (about 260 MB). Cloud Shell cannot see the laptop's files, so the laptop needs its own SSH access first.
+The History page and the map layers read the cleaned NOAA days and the learned tables, which are not in git (about 1.8 GB for the 417 cleaned days of Nov 19, almost all of it `data/clean/`). Cloud Shell cannot see the laptop's files, so the laptop needs its own SSH access first.
 
 **a. Give the laptop access (once).** On the laptop, print the public key (create one with `ssh-keygen -t ed25519` if the file is missing):
 

@@ -20,6 +20,7 @@ textColor = "#14283c"
 borderColor = "#c7d4df"
 dataframeHeaderBackgroundColor = "#e3ebf1"
 linkColor = "#1f5fae"
+codeTextColor = "#28527a"
 
 [theme.dark]
 primaryColor = "#4f93e6"
@@ -29,3 +30,4 @@ textColor = "#dce5ec"
 borderColor = "#2b4157"
 dataframeHeaderBackgroundColor = "#172a3d"
 linkColor = "#7fb2f0"
+codeTextColor = "#9fc2e4"

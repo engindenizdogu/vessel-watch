@@ -45,30 +45,30 @@ def type_codes(ranges: list[list[int]]) -> str:
 # Fixed colors that read on the light and the dark page background.
 PIPELINE = """
 digraph {
-  rankdir=LR; bgcolor="transparent"; nodesep=0.25; ranksep=0.35; pad=0.05;
+  rankdir=LR; bgcolor="transparent"; nodesep=0.2; ranksep=0.3; pad=0.05;
   node [shape=box, style="rounded,filled", fillcolor="#e3ebf1", color="#8ea6ba", fontname="Helvetica",
-        fontsize=12, fontcolor="#14283c", margin="0.12,0.06"];
-  edge [color="#7a8fa1", arrowsize=0.6, penwidth=1.2];
+        fontsize=13, fontcolor="#14283c", margin="0.12,0.06"];
+  edge [color="#7a8fa1", arrowsize=0.6, penwidth=1.2, fontname="Helvetica", fontsize=11, fontcolor="#7a8fa1"];
   ais [label="AISStream\\nlive feed"];
   noaa [label="NOAA archive\\ndaily CSVs"];
-  live [label="Live\\nproducer"];
   batch [label="Spark batch\\ncleaning"];
   clean [label="Clean history\\nParquet", shape=cylinder, fillcolor="#ffffff"];
-  replay [label="Replay\\nproducer"];
-  jobs [label="Batch jobs\\ngates, gaps, lanes,\\ntraining"];
+  jobs [label="Batch jobs: gates,\\ngaps, lanes, training"];
   learned [label="Lanes, spots,\\nmodel files", shape=cylinder, fillcolor="#ffffff"];
   kafka [label="Kafka\\nais.raw", fillcolor="#12304d", color="#12304d", fontcolor="#f3f6f9"];
   stream [label="Spark Structured\\nStreaming"];
   serving [label="Positions,\\nalerts", shape=cylinder, fillcolor="#ffffff"];
   history [label="Live\\nhistory", shape=cylinder, fillcolor="#ffffff"];
   app [label="Dashboard\\nDuckDB reads", fillcolor="#2a78d6", color="#2a78d6", fontcolor="#ffffff"];
-  ais -> live -> kafka;
-  noaa -> batch -> clean -> replay -> kafka;
+  ais -> kafka [label="live producer"];
+  noaa -> batch -> clean;
+  {rank=same; kafka; jobs}
+  clean -> kafka [label="replay producer"];
   clean -> jobs -> learned;
   kafka -> stream -> serving -> app;
   stream -> history -> app;
-  learned -> stream [style=dashed];
-  learned -> app [style=dashed];
+  learned -> stream [style=dashed, constraint=false];
+  learned -> app [style=dashed, constraint=false];
 }
 """
 

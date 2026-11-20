@@ -17,6 +17,8 @@ Checked 2026-10-22. No account or request needed for bulk downloads.
 | Vessel Traffic landing page | https://hub.marinecadastre.gov/pages/vesseltraffic | Checked 2026-11-06: returns 200, title "Vessel Traffic - Marine Cadastre". Content is rendered by JavaScript, so not read by script. Linked from the dashboard as the NOAA overview. |
 | AIS Vessel Tracks 2026 | https://www.fisheries.noaa.gov/inport/item/80415 | Track lines, not point reports |
 
+Damaged files: `AIS_2024_10_18.zip` (337,463,660 bytes, Last-Modified 2025-02-25) downloads in full but fails to unzip ("invalid compressed data to inflate", checked 2026-11-19 with curl and `unzip -t`). Listed in `history.skip_days`.
+
 2025: no daily point files in the bulk folder (`.../AISDataHandler/2025/` returns 404). Only monthly track files exist, which don't support gap detection.
 
 Availability, checked 2026-11-06 with a HEAD request for every day of 2023 and 2024:

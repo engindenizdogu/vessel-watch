@@ -2,7 +2,8 @@
 
 Each day is downloaded to a temporary folder, cleaned into data/clean with the batch cleaning steps, and
 deleted, so peak disk use is one raw day (about 1.4 GB). Days already in data/clean are skipped, so the
-job can be stopped with Ctrl+C and rerun.
+job can be stopped with Ctrl+C and rerun. Days whose NOAA zip is damaged are reported and skipped; the
+features treat them like the hole between two blocks. Known-bad days go in `history.skip_days`.
 """
 
 import random
@@ -11,7 +12,7 @@ import time
 from datetime import date, timedelta
 from pathlib import Path
 
-from ingest.noaa_download import download_day, file_url
+from ingest.noaa_download import CorruptArchive, download_day, file_url
 from pipeline.batch_job import clean_csvs
 from pipeline.config import load_config
 from pipeline.spark import get_spark
@@ -46,20 +47,29 @@ def main() -> None:
         print(f"block: {b[0]} to {b[-1]}")
 
     raw_dir, clean_dir = cfg["paths"]["raw"], cfg["paths"]["clean"]
-    todo = [d for b in blocks for d in b if not (clean_dir / f"date={d}").exists()]
-    print(f"{len(todo)} of {sum(len(b) for b in blocks)} days to download and clean")
+    skip = set(h.get("skip_days") or [])
+    todo = [d for b in blocks for d in b if d not in skip and not (clean_dir / f"date={d}").exists()]
+    print(f"{len(todo)} of {sum(len(b) for b in blocks)} days to download and clean ({len(skip)} skipped as damaged)")
     if not todo:
         return
 
     raw_dir.mkdir(parents=True, exist_ok=True)
     spark = get_spark(cfg, "vessel-watch-history")
+    corrupt: list[date] = []
     for i, day in enumerate(todo, 1):
         start = time.monotonic()
         with tempfile.TemporaryDirectory(dir=raw_dir) as tmp:  # removed even if a step fails
             csv_path = Path(tmp) / f"AIS_{day:%Y_%m_%d}.csv"
-            download_day(file_url(cfg["noaa"]["file_url"], day), csv_path, cfg["noaa"])
+            try:
+                download_day(file_url(cfg["noaa"]["file_url"], day), csv_path, cfg["noaa"])
+            except CorruptArchive as e:
+                print(f"{day} ({i}/{len(todo)}): skipped, damaged archive ({e})")
+                corrupt.append(day)
+                continue
             clean_csvs(spark, cfg, [str(csv_path)])
         print(f"{day} ({i}/{len(todo)}): done in {time.monotonic() - start:.0f} s")
+    if corrupt:
+        print(f"damaged at NOAA, add to history.skip_days to stop retrying: {', '.join(map(str, corrupt))}")
 
 
 if __name__ == "__main__":
