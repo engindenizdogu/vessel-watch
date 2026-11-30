@@ -28,7 +28,7 @@ One row per position report inside the harbor box (latitude 40.40 to 40.95, long
 
 ## Table 2. Historical AIS data (NOAA MarineCadastre, 2023 and 2024 daily files)
 
-One CSV per day covering all US waters, one row per vessel position report. The archive keeps about one report per vessel per minute. Example: 2024-07-01 has 8,999,649 rows from 22,651 vessels. The 2023 files have the same columns. The archive has feed outages, minutes when almost no reports were recorded: 1,134 of the 83,520 minutes in the 58 sampled days, the longest 8 hours (2023-03-08), and a short one most days just after 06:00 UTC.
+One CSV per day covering all US waters, one row per vessel position report. The archive keeps about one report per vessel per minute. Example: 2024-07-01 has 8,999,649 rows from 22,651 vessels. The 2023 files have the same columns. The archive has feed outages, minutes when almost no reports were recorded: 8,197 of the 600,480 minutes in the 417 sampled days (1.4%), the longest almost 11 hours (from 2024-09-28 01:02 UTC), and a short one just after 06:00 UTC on 166 of the days.
 
 | Column             | Type      | Description                                                                                                                                           |
 | :----------------- | :-------- | :---------------------------------------------------------------------------------------------------------------------------------------------------- |

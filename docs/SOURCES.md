@@ -94,6 +94,12 @@ Checked 2026-10-22; both downloads return HTTP 200. Contents not yet inspected.
 | NOAA tides, The Battery (8518750) | https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?station=8518750&product=water_level&datum=MLLW&date=latest&units=metric&time_zone=gmt&format=json&application=vessel-watch | Free, no key. Water level works; wind is not offered at this station. |
 | Open-Meteo historical weather | https://archive-api.open-meteo.com/v1/archive?latitude=40.70&longitude=-74.01&start_date=2024-07-01&end_date=2024-07-01&hourly=wind_speed_10m | Free, no key. Hourly wind works; visibility came back undefined. |
 
+## Assistant model (the site's chat)
+
+| What | Link | Notes |
+| :-- | :-- | :-- |
+| OpenRouter, `nvidia/nemotron-3.5-lightning:free` | https://openrouter.ai/nvidia/nemotron-3.5-lightning:free | **Used (Nov 30, `app/chat.py`).** Free model, 1M-token context; needs an OpenRouter API key (`OPENROUTER_API_KEY` in `.env`). Checked 2026-11-30: it reasons before answering by default (15 s, and 292 of a 300-token budget spent thinking, answer cut off); with `reasoning: {enabled: false}` it answers in under 2 s. Free-model rate limits apply per account and are shared by every visitor of the site |
+
 ## Hosting (public demo link)
 
 Checked 2026-11-05. The professor asked for a public link; chosen: Cloudflare Quick Tunnel to the local dashboard (`make tunnel`).

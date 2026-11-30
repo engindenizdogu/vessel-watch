@@ -2,6 +2,7 @@
 
 import streamlit as st
 
+from app.chat import chat_widget
 from pipeline.config import load_config
 
 cfg = load_config()
@@ -22,7 +23,8 @@ lon = f"{chart_degrees(box['lon_min'], 'E', 'W')} to {chart_degrees(box['lon_max
 # chart border's minute scale (alternating navy and white minutes, each split into fifths) along its foot; its
 # colors are fixed, so it reads the same in the light and dark themes. The map's own Fullscreen button (Streamlit
 # shows it above the map on hover only) is pinned inside the map under its zoom buttons, and both are white with
-# dark icons in either theme, since the base map is always light.
+# dark icons in either theme, since the base map is always light. The assistant's button (app/chat.py) is pinned to
+# the bottom right of the window on every page, and its window is widened to fit a conversation.
 st.html(f"""<style>
 [data-testid="stMainBlockContainer"] {{
     max-width: {cfg["dashboard"]["page_max_width_px"]}px; margin: 0 auto;
@@ -72,6 +74,10 @@ st.html(f"""<style>
 [data-testid="stDeckGlJsonChart"] .mapboxgl-ctrl-group button + button {{ border-top-color: #dddddd !important; }}
 [data-testid="stDeckGlJsonChart"] [data-testid="stElementToolbarButton"] button:hover,
 [data-testid="stDeckGlJsonChart"] .mapboxgl-ctrl-group button:hover {{ background-color: #e3ebf1 !important; }}
+.st-key-chat_widget {{ position: fixed; right: 1.5rem; bottom: 1.5rem; z-index: 1000; width: auto !important; }}
+.st-key-chat_widget button {{ box-shadow: 0 4px 14px rgba(18, 48, 77, 0.3); }}
+[data-testid="stPopoverBody"]:has(.st-key-chat_window) {{ width: min(26rem, calc(100vw - 2rem)); max-width: none; }}
+@media (max-width: 640px) {{ .st-key-chat_widget {{ right: 1rem; bottom: 1rem; }} }}
 </style>""")
 st.html(f"""<div class="vw-mast">
   <div>
@@ -98,3 +104,4 @@ for col, page in zip(st.columns(len(pages)), pages):
         st.switch_page(page)
 
 current.run()
+chat_widget()
