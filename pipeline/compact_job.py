@@ -1,6 +1,7 @@
 """Compaction: move live reports from data/live/incoming (small files from the streaming history sink) into
 data/live/history (one file per day), running the cleaning steps the stream skips (duplicates, position
-spikes), and delete serving positions older than `stream.serving_days`.
+spikes), and delete the live serving outputs' old days: positions older than `stream.serving_days`, gap events,
+minute counts, and off-route reports older than `stream.alert_serving_days`.
 
 `make stream` runs `compact` every `stream.compact_minutes` on the live feed, today included, so history
 lags by at most one run. Only the files read are deleted; reports written meanwhile wait for the next run.
@@ -30,18 +31,22 @@ def compact_day(spark: SparkSession, cfg: dict[str, Any], files: list[Path], day
 
     Returns the number of rows written.
     """
-    df = spark.read.option("mergeSchema", "true").parquet(*map(str, files))  # older files may lack newer columns
-    print(f"{day}: {df.count():,} new reports from {len(files)} files")
+    # Each step is materialized once (local checkpoint), so the row count logged after it does not recompute
+    # every earlier step; it also detaches the data from the partition about to be overwritten.
+    df = spark.read.option("mergeSchema", "true").parquet(*map(str, files)).localCheckpoint()  # older files may lack newer columns
+    rows = df.count()
+    print(f"{day}: {rows:,} new reports from {len(files)} files")
     existing = history / f"date={day}"
     if existing.exists():
-        df = df.unionByName(spark.read.parquet(str(existing)), allowMissingColumns=True)
-        print(f"{day}: {df.count():,} with the day's existing history")
+        df = df.unionByName(spark.read.parquet(str(existing)), allowMissingColumns=True).localCheckpoint()
+        rows = df.count()
+        print(f"{day}: {rows:,} with the day's existing history")
     for name, step in stateful_steps(cfg):
-        df = step(df)
-        print(f"{day}: {name}: {df.count():,} rows")
-    df = df.localCheckpoint()  # materialize before overwriting the partition it may have been read from
+        df = step(df).localCheckpoint()
+        rows = df.count()
+        print(f"{day}: {name}: {rows:,} rows")
     df.withColumn("date", F.lit(day)).coalesce(1).write.mode("overwrite").partitionBy("date").parquet(str(history))
-    return df.count()
+    return rows
 
 
 def delete_files(files: list[Path]) -> None:
@@ -73,9 +78,12 @@ def compact(spark: SparkSession, cfg: dict[str, Any], today: date) -> None:
             rows = compact_day(spark, cfg, files, day, paths["live_history"])
             delete_files(files)
             print(f"{day}: live history now {rows:,} reports")
-    deleted = prune_serving(paths["positions"], today, cfg["stream"]["serving_days"])
-    if deleted:
-        print(f"deleted serving days: {', '.join(map(str, deleted))}")
+    s = cfg["stream"]
+    for name, keep in [("positions", s["serving_days"]), ("gap_events", s["alert_serving_days"]),
+                       ("minute_counts", s["alert_serving_days"]), ("offroute", s["alert_serving_days"])]:
+        deleted = prune_serving(paths["serving"] / name, today, keep)
+        if deleted:
+            print(f"deleted serving {name} days: {', '.join(map(str, deleted))}")
 
 
 def main() -> None:

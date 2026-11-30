@@ -50,6 +50,18 @@ def latest_positions(glob: str, minutes: int, as_of: datetime) -> pd.DataFrame:
     return df.reindex(columns=POSITION_COLUMNS)  # files written before a column was added lack it
 
 
+def latest_report_time(folder: Path) -> datetime | None:
+    """Time (naive UTC) of the newest report in a `date=`-partitioned folder; None if it has none yet."""
+    days = available_days(folder)
+    if not days:
+        return None
+    try:
+        ts = _query(f"select max(ts) as ts from read_parquet('{folder / f'date={days[-1]}'}/*.parquet')", [])["ts"].iloc[0]
+    except duckdb.IOException:  # partition folder without files yet
+        return None
+    return None if pd.isna(ts) else ts.to_pydatetime()
+
+
 def load_shutdown_spots(path: Path) -> pd.DataFrame:
     """Shutdown spots written by the gap job (lat, lon, vessels, silences, median_silence_h); empty if none yet."""
     try:
@@ -86,3 +98,36 @@ def vessels_per_hour(glob: str, start: datetime, end: datetime) -> pd.DataFrame:
         """,
         [start.date(), end.date(), start, end],
     )
+
+
+def read_window(folder: Path, column: str, start: datetime, end: datetime, days_before: int = 0) -> pd.DataFrame:
+    """Rows of a `date=`-partitioned serving folder with `column` in (`start`, `end`] (naive UTC), reading the
+    partitions from `days_before` days before `start` (rows filed under an earlier date, such as gaps filed by
+    their last report); empty if no Parquet exists yet."""
+    try:
+        return _query(
+            f"""
+            select * exclude (date)
+            from read_parquet('{parquet_glob(folder)}', hive_partitioning = true, union_by_name = true)
+            where date between ? and ? and {column} > ? and {column} <= ?
+            """,
+            [start.date() - timedelta(days=days_before), end.date(), start, end],
+        )
+    except duckdb.IOException:
+        return pd.DataFrame()
+
+
+def vessel_track(glob: str, mmsi: int, start: datetime, end: datetime) -> pd.DataFrame:
+    """One vessel's reports with `ts` in (`start`, `end`] (naive UTC), oldest first; empty if none or no Parquet."""
+    try:
+        return _query(
+            f"""
+            select distinct ts, name, lat, lon, sog, cog  -- a retried micro-batch can repeat reports
+            from read_parquet('{glob}', hive_partitioning = true, union_by_name = true)
+            where date between ? and ? and mmsi = ? and ts > ? and ts <= ?
+            order by ts
+            """,
+            [start.date(), end.date(), mmsi, start, end],
+        )
+    except duckdb.IOException:
+        return pd.DataFrame()

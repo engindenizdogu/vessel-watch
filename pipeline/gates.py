@@ -1,4 +1,4 @@
-"""Gate crossings: vessels entering and leaving the harbor, shared by the batch gate job and (later) streaming.
+"""Gate crossings: vessels entering and leaving the harbor, shared by the batch gate job and the live forecast.
 
 A crossing is a pair of consecutive reports of one vessel, at most `gates.max_gap_minutes` apart, whose
 straight track crosses a gate line. It is "in" when the second report is on the harbor side of the line
@@ -6,11 +6,13 @@ straight track crosses a gate line. It is "in" when the second report is on the 
 groups are in config.yaml (`gates`, `vessel_groups`).
 """
 
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 import numpy as np
 import pandas as pd
+
+from models.gaps import feed_down_minutes
 
 CROSSING_SCHEMA = (
     "mmsi long, name string, vessel_type int, gate string, direction string, ts timestamp, lat double, "
@@ -63,3 +65,30 @@ def hourly_counts(
         hour=crossings["ts"].dt.floor("h"), group=vessel_group(crossings["vessel_type"], groups)
     ).groupby(keys).size()
     return counts.reindex(grid, fill_value=0).rename("crossings").reset_index()
+
+
+def hourly_table(
+    crossings: pd.DataFrame, per_minute: pd.Series, days: list[date], cfg: dict[str, Any], until: datetime | None = None,
+) -> pd.DataFrame:
+    """The forecast's hourly table: `hourly_counts` plus each hour's feed-outage minutes, judged from the reports
+    per minute (`per_minute`, indexed by the minute's start). With `until` (live data still arriving), minutes
+    after it are left out of the outage rule and only the hours complete by then are kept."""
+    gates = [line["name"] for line in cfg["gates"]["lines"]]
+    hourly = hourly_counts(crossings, days, gates, cfg["vessel_groups"])
+    down = feed_down_minutes(per_minute, days, cfg["signal_gap"]["outage_fraction"], until=until)
+    outage = pd.Series(1, index=down).groupby(down.floor("h")).sum()
+    hourly["outage_minutes"] = hourly["hour"].map(outage).fillna(0).astype(int)
+    if until is None:
+        return hourly
+    return hourly[hourly["hour"] + pd.Timedelta(hours=1) <= pd.Timestamp(until)].reset_index(drop=True)
+
+
+def live_hourly_table(reports: pd.DataFrame, cfg: dict[str, Any]) -> pd.DataFrame:
+    """`hourly_table` from cleaned reports in pandas (ts, mmsi, name, vessel_type, lat, lon), for the days they
+    cover, up to the newest report. The batch job finds the same crossings with Spark."""
+    if reports.empty:
+        return pd.DataFrame()
+    crossings = pd.concat([find_crossings(v, cfg["gates"]) for _, v in reports.groupby("mmsi")], ignore_index=True)
+    per_minute = reports.groupby(reports["ts"].dt.floor("min")).size()
+    days = sorted(set(reports["ts"].dt.date))
+    return hourly_table(crossings, per_minute, days, cfg, until=reports["ts"].max())

@@ -3,7 +3,9 @@ from datetime import date, datetime, timedelta
 import pandas as pd
 
 from pipeline.config import load_config
-from pipeline.gates import CROSSING_COLUMNS, CROSSING_SCHEMA, find_crossings, hourly_counts, vessel_group
+from pipeline.gates import (
+    CROSSING_COLUMNS, CROSSING_SCHEMA, find_crossings, hourly_counts, live_hourly_table, vessel_group,
+)
 
 T0 = datetime(2024, 7, 1, 12)
 # A west-east gate at latitude 40.60, harbor to the north.
@@ -64,3 +66,29 @@ def test_runs_per_vessel_in_spark(spark):
     out = spark.createDataFrame(reports).groupBy("mmsi").applyInPandas(
         lambda v: find_crossings(v, GATES), schema=CROSSING_SCHEMA).collect()
     assert [(r.mmsi, r.gate, r.direction) for r in out] == [(367000001, "g", "in")]
+
+
+def feed(minutes: range, silent: range = range(0)) -> pd.DataFrame:
+    """A vessel far from the gate reporting every minute after midnight of T0's day, except in `silent`."""
+    day = datetime(T0.year, T0.month, T0.day)
+    keep = [m for m in minutes if m not in silent]
+    return pd.DataFrame({"ts": [day + timedelta(minutes=m) for m in keep], "mmsi": 367000099, "name": "BACKGROUND",
+                         "vessel_type": 52, "lon": -74.02, "lat": 40.70})
+
+
+def test_live_hourly_table_counts_crossings_and_keeps_complete_hours_only():
+    cfg = {**load_config(), "gates": GATES}
+    crossing = track([(0, -74.02, 40.59), (1, -74.02, 40.61)])  # cargo, in at 12:01
+    hourly = live_hourly_table(pd.concat([feed(range(14 * 60 + 30)), crossing]), cfg)
+    assert hourly["hour"].max() == pd.Timestamp("2024-07-01 13:00")  # 14:00 is not over by the last report
+    hits = hourly[hourly["crossings"] > 0]
+    assert hits[["hour", "gate", "direction", "group"]].values.tolist() == [[pd.Timestamp("2024-07-01 12:00"), "g", "in", "cargo"]]
+    assert hourly["outage_minutes"].sum() == 0
+
+
+def test_live_hourly_table_marks_minutes_without_reports_as_outage():
+    cfg = {**load_config(), "gates": GATES}
+    hourly = live_hourly_table(feed(range(14 * 60), silent=range(5 * 60, 6 * 60)), cfg)
+    outage = hourly.groupby("hour")["outage_minutes"].first()
+    assert outage["2024-07-01 05:00"] == 60 and outage.drop(pd.Timestamp("2024-07-01 05:00")).sum() == 0
+    assert live_hourly_table(pd.DataFrame(), cfg).empty

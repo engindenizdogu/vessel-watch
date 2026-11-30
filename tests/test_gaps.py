@@ -121,6 +121,13 @@ def test_feed_down_minutes_flags_quiet_and_missing_minutes():
     assert list(feed_down_minutes(counts, [day], 0.25)) == [minutes[600], minutes[700]]
 
 
+def test_feed_down_minutes_on_a_day_mostly_without_data():
+    day = date(2026, 11, 12)
+    minutes = pd.date_range(day, periods=1440, freq="min")
+    counts = pd.Series(30, index=minutes[1000:])  # the feed starts at 16:40: the day's median is zero
+    assert list(feed_down_minutes(counts, [day], 0.25)) == list(minutes[:1000])
+
+
 def silence(mmsi, hours, lat=40.70, moved_km=0.0):
     """One past gap at longitude -74.01 that lasted `hours` and ended `moved_km` from where it started."""
     return {"mmsi": mmsi, "lat": lat, "lon": -74.01, "gap_s": hours * 3600, "moved_km": moved_km}

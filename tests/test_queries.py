@@ -3,7 +3,8 @@ from datetime import date, datetime, time
 import pandas as pd
 
 from app.queries import (
-    available_days, gate_rates, latest_positions, load_shutdown_spots, local_to_utc, parquet_glob, vessels_per_hour,
+    available_days, gate_rates, latest_positions, latest_report_time, load_shutdown_spots, local_to_utc, parquet_glob,
+    vessel_track, vessels_per_hour,
 )
 
 TZ = "America/New_York"
@@ -86,3 +87,26 @@ def test_gate_rates_average_per_day(tmp_path):
                   "crossings": [2, 1, 4, 3]}).to_parquet(path)
     r = gate_rates(path, ["cargo"]).iloc[0]
     assert (r.ships, r["all"]) == (3.0, 5.0)  # (2 + 4) / 2 days, (2 + 1 + 4 + 3) / 2 days
+
+
+def test_latest_report_time_reads_the_newest_partition(tmp_path):
+    assert latest_report_time(tmp_path / "missing") is None
+    write_day(tmp_path, "2023-03-01", [("2023-03-01 23:00:00", 1)])
+    write_day(tmp_path, "2023-03-02", [("2023-03-02 04:10:00", 1), ("2023-03-02 04:12:30", 2)])
+    assert latest_report_time(tmp_path) == datetime(2023, 3, 2, 4, 12, 30)
+
+
+def test_vessel_track_is_one_vessel_in_time_order(tmp_path):
+    write_day(tmp_path, "2024-07-01", [("2024-07-01 23:50:00", 1), ("2024-07-01 23:40:00", 1), ("2024-07-01 23:45:00", 2)])
+    write_day(tmp_path, "2024-07-02", [("2024-07-02 00:10:00", 1), ("2024-07-02 01:00:00", 1)])  # the last is after end
+    track = vessel_track(parquet_glob(tmp_path), 1, datetime(2024, 7, 1, 23), datetime(2024, 7, 2, 0, 30))
+    assert track["ts"].astype(str).tolist() == ["2024-07-01 23:40:00", "2024-07-01 23:50:00", "2024-07-02 00:10:00"]
+    assert vessel_track(parquet_glob(tmp_path / "missing"), 1, datetime(2024, 7, 1), datetime(2024, 7, 2)).empty
+
+
+def test_follow_track_keeps_the_minutes_before_the_latest_report(tmp_path):
+    from app.focus import follow_track
+    write_day(tmp_path, "2024-07-01", [("2024-07-01 08:00:00", 1), ("2024-07-01 09:30:00", 1), ("2024-07-01 10:00:00", 1)])
+    # Silent since 10:00: the track still ends there, two hours before as_of.
+    track = follow_track(parquet_glob(tmp_path), 1, datetime(2024, 7, 1, 12), 24, 60)
+    assert track["ts"].astype(str).tolist() == ["2024-07-01 09:30:00", "2024-07-01 10:00:00"]
