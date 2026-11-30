@@ -1,5 +1,5 @@
 # Project configuration. Paths are relative to the repo root.
-# Values marked "draft" are finalized in week 1 from the data profile.
+# Thresholds were calibrated from the data profile and the sampled history (docs/PROJECT_PLAN.md, section 3).
 
 paths:
   raw: data/raw
@@ -25,6 +25,7 @@ paths:
   live_crossings: data/live/crossings  # the same from the live history (make gates SOURCE=live), for scoring the forecast on the live feed
   live_crossings_hourly: data/live/crossings_hourly.parquet  # never read by training
   data_dictionary: docs/DATA_DICTIONARY.md   # shown on the dashboard's Data Dictionary page
+  chat_context: docs/CHAT_CONTEXT.md   # the project briefing the site's assistant answers from (its system prompt)
 
 spark:
   driver_memory: 4g
@@ -34,9 +35,9 @@ cleaning:
   # Ship MMSIs: 9 digits starting with 2-7 (others are base stations, AtoN, handhelds, SAR)
   mmsi_min: 200000000
   mmsi_max: 799999999
-  max_implied_knots: 50          # draft: max seen in the 2-day profile is 46.5 kn (fast ferries)
+  max_implied_knots: 50          # max seen in the 2-day profile is 46.5 kn (fast ferries)
 
-# Signal gap (draft, from 2 NOAA days; recalibrate after `make history`). A Class A vessel (it reports a
+# Signal gap (drafted from 2 NOAA days, recalibrated Nov 6 on 58 days, unchanged since). A Class A vessel (it reports a
 # status) that was reporting regularly goes silent longer than its threshold:
 #   threshold = max(minimum for its state, interval_multiplier x median of its last `median_intervals` intervals)
 signal_gap:
@@ -111,6 +112,21 @@ dashboard:
   history_step_minutes: 5        # history page: time slider step, and how far Play advances per tick
   play_seconds: 1                # history page: seconds between Play ticks
   stay_days: 7                   # history page: port stay curves end this many days after arrival
+
+# The site's assistant (app/chat.py): a free model on OpenRouter, answering questions about the project only, from
+# `paths.chat_context`. Its rate limits are shared by every visitor, hence the caps.
+chat:
+  url: https://openrouter.ai/api/v1/chat/completions
+  model: nvidia/nemotron-3.5-lightning:free
+  api_key_env: OPENROUTER_API_KEY  # read from .env
+  reasoning: false               # on by default: 15 s and most of the answer budget spent thinking first (checked Nov 30); off, under a second
+  temperature: 0                 # factual answers; at 0.3 it mixed up the briefing's numbers more often
+  max_tokens: 700                # per answer
+  max_question_chars: 500
+  history_turns: 6               # earlier questions and answers sent along with each new question
+  session_questions: 20          # questions per visit
+  timeout_seconds: 60
+  window_height_px: 380          # the conversation's scrolling area
 
 replay:
   speed: 10                      # event time runs this many times faster than wall time (one day in 2.4 h); 0 = as fast as possible

@@ -1,9 +1,12 @@
 # vessel-watch
 
-NY Harbor vessel traffic analytics for AAI 627: a Spark and Kafka pipeline over NOAA AIS data and a live AIS feed, with an hourly arrival forecast, signal-gap and off-route alerts, and a Streamlit dashboard.
+NY Harbor vessel traffic analytics for AAI 627: a Spark and Kafka pipeline over NOAA AIS data and a live AIS feed, with a day-ahead arrival forecast (per 1- and 3-hour bins), signal-gap and off-route alerts, and a Streamlit dashboard.
 
 - Plan, scope, and schedule: [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md)
 - Data source links: [docs/SOURCES.md](docs/SOURCES.md)
+- Tables and columns: [docs/DATA_DICTIONARY.md](docs/DATA_DICTIONARY.md)
+- Demo server setup and upkeep: [docs/DEPLOY.md](docs/DEPLOY.md)
+- The site assistant's project briefing: [docs/CHAT_CONTEXT.md](docs/CHAT_CONTEXT.md)
 - Data profile (generated): [docs/DATA_PROFILE.md](docs/DATA_PROFILE.md)
 
 ## Prerequisites
@@ -12,11 +15,12 @@ NY Harbor vessel traffic analytics for AAI 627: a Spark and Kafka pipeline over 
 - Java 17 (for Spark), e.g. `brew install openjdk@17`
 - Docker with Compose (for Kafka), e.g. Docker Desktop
 - A free [AISStream](https://aisstream.io/) API key (for the live feed)
+- An [OpenRouter](https://openrouter.ai/) API key (optional, for the site's assistant, which uses a free model)
 
 ## Setup
 
 ```
-cp .env.example .env      # then add your AISStream API key
+cp .env.example .env      # then add your AISStream and OpenRouter API keys
 make env                  # create .venv and data/ folders
 make test
 ```
@@ -39,7 +43,7 @@ make evaluate   # detection and false-alert rates of both detectors on injected 
 make offroute   # learn ship lanes from the training days, flag off-route ships on the test days
 ```
 
-`make history` draws random blocks of consecutive days; the `history` section of `config.yaml` sets the date ranges, the number of blocks, the days per block, and the seed. It downloads, cleans, and deletes one raw day at a time (NOAA daily CSVs are about 1 GB unzipped), so only about 1.4 GB of raw data is on disk at once. It prints the row count after each cleaning step. Days already in `data/clean/` are skipped, so it can be stopped with Ctrl+C and rerun. The default sample (4 blocks of 14 days) takes about 35-45 minutes.
+`make history` draws random blocks of consecutive days; the `history` section of `config.yaml` sets the date ranges, the number of blocks, the days per block, and the seed. It downloads, cleans, and deletes one raw day at a time (NOAA daily CSVs are about 1 GB unzipped), so only about 1.4 GB of raw data is on disk at once. It prints the row count after each cleaning step. Days already in `data/clean/` are skipped, so it can be stopped with Ctrl+C and rerun. Four blocks of 14 days took about 35-45 minutes; the configured 30 blocks (417 days after skipping 4 damaged ones) take about five hours at that rate.
 
 Optional, for specific days or to keep the raw CSVs (for example, to re-clean after changing a cleaning rule without downloading again):
 
@@ -59,7 +63,7 @@ make stream        # Spark Structured Streaming: ais.raw to data/serving/ (posit
 make app           # Streamlit dashboard at http://localhost:8501
 ```
 
-The Live page (the one the site opens on) shows each vessel's latest position from the last 15 minutes and refreshes every 30 seconds. Below the map are an alert feed of signal gaps and off-route alerts from the last 24 hours (red rings on the map) and an arrival forecast for the next 24 hours, with its likely range, beside the last day's actual counts, from the newest `make train` model. Clicking a row in a table follows that vessel on the map with its recent track. The Models page has two tabs: Arrival forecast (test scores against the baselines, the rolling-origin comparison across test blocks, forecast against actual on the test days, permutation importance, scores on the live feed's last 7 days, and every saved version) and Anomaly detectors (results of `make evaluate`). The Overview page explains the project: the data flow, the cleaning steps, and how the gates, forecast, and detectors work. The Data Dictionary page shows [docs/DATA_DICTIONARY.md](docs/DATA_DICTIONARY.md), one collapsible section per table. The History page shows the harbor at a chosen time on any day in `data/clean/`, with a Play button, a vessels-per-hour chart, and how long cargo ships and tankers stay in port (`make stays`); it needs only `make app`, not Kafka. Times are New York time. NOAA files are UTC days, so the last 4-5 hours of a day are empty unless the next day is also downloaded. The first `make stream` downloads the Spark Kafka connector, so it takes a minute to start. Stop each one with Ctrl+C, and the broker with `make kafka-down`.
+The Live page (the one the site opens on) shows each vessel's latest position from the last 15 minutes and refreshes every 30 seconds. Below the map are an alert feed of signal gaps and off-route alerts from the last 24 hours (red rings on the map) and an arrival forecast for the next 24 hours, with its likely range, beside the last day's actual counts, from the newest `make train` model. Clicking a row in a table follows that vessel on the map with its recent track. The Models page has two tabs: Arrival forecast (test scores against the baselines, the rolling-origin comparison across test blocks, forecast against actual on the test days, permutation importance, scores on the live feed's last 7 days, and every saved version) and Anomaly detectors (results of `make evaluate`). A chat button at the bottom right of every page opens a project assistant (a free model on OpenRouter, answering only from `docs/CHAT_CONTEXT.md`); it needs `OPENROUTER_API_KEY` in `.env` (see `.env.example`). The Overview page explains the project: the data flow, the cleaning steps, and how the gates, forecast, and detectors work. The Data Dictionary page shows [docs/DATA_DICTIONARY.md](docs/DATA_DICTIONARY.md), one collapsible section per table. The History page shows the harbor at a chosen time on any day in `data/clean/`, with a Play button, a vessels-per-hour chart, and how long cargo ships and tankers stay in port (`make stays`); it needs only `make app`, not Kafka. Times are New York time. NOAA files are UTC days, so the last 4-5 hours of a day are empty unless the next day is also downloaded. The first `make stream` downloads the Spark Kafka connector, so it takes a minute to start. Stop each one with Ctrl+C, and the broker with `make kafka-down`.
 
 Live history: `make stream` also stores every live report and, every hour, merges them into one file per day in `data/live/history/`, cleaned like the NOAA history; it also deletes serving positions older than 2 days and alerts older than 3 (`stream` in `config.yaml`). Off-route reports appear once `make offroute` has written the ship lanes. `make compact` does the same once, for when the stream is not running.
 
@@ -90,4 +94,4 @@ For a temporary link from the laptop instead: with the live dashboard running, `
 
 ## Configuration
 
-Paths, topic names, the harbor bounding box, cleaning and gap thresholds, and dashboard settings live in `config.yaml`. Values marked "draft" are calibrated from the data profile.
+Paths, topic names, the harbor bounding box, cleaning and gap thresholds, and dashboard settings live in `config.yaml`. The thresholds were calibrated from the data profile and the sampled history; the definitions, and how each value was chosen, are in section 3 of the plan.

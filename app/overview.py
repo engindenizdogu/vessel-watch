@@ -96,6 +96,8 @@ bullets(f"""
 - **Models:** how the forecast and the two detectors score on test days they never saw.
 - **History:** the harbor at any time on a cleaned NOAA day; **Play** steps through the day.
 - **Data Dictionary:** every table and column, with the sources.
+- **Assistant:** the chat button at the bottom right of every page answers questions about the project, with a
+  small AI model ({cfg['chat']['model']} on OpenRouter) that knows only a written briefing on it.
 """)
 
 st.subheader("How the data flows")
