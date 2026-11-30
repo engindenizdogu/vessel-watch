@@ -66,7 +66,7 @@ Available now:
 - Confirm the live feed's New York Harbor coverage and terms before relying on it.
 
 ## Working Style
-- Follow the weekly plan in `docs/PROJECT_PLAN.md`. Checkpoints: Oct 25 (data usable, with numbers), Oct 30 (Kafka reads into Spark; passed Oct 28), feature freeze in week 6 (Nov 23-29, date to be decided; moved from week 5 on Nov 19).
+- Follow the weekly plan in `docs/PROJECT_PLAN.md`. Checkpoints: Oct 25 (data usable, with numbers), Oct 30 (Kafka reads into Spark; passed Oct 28), feature freeze (passed Nov 30; only fixes and polish after it).
 - If scope has to be cut, cut in this order: off-route alerts, then the live feed (demo from replay), then forecast tuning.
 - Build vertical slices that run end to end, then improve. Prefer simple, explainable rules (signal gap) before learned models.
 - Report forecast results honestly, including when the model does not beat the seasonal-naive baseline.
