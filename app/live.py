@@ -13,6 +13,7 @@ from app.focus import (
 )
 from app.forecasts import forecast_data, forecast_model
 from app.queries import gate_rates, latest_positions, latest_report_time, load_shutdown_spots, parquet_glob, read_window
+from models.forecast import poisson_range, range_coverage
 from pipeline.config import load_config
 from pipeline.gates import vessel_group
 
@@ -95,18 +96,26 @@ def forecast_section(feed: str, as_of: datetime) -> None:
     ahead, past = window[window["future"]], window[~window["future"]]
     b, h = saved["bin_hours"], saved["horizon_hours"]
     c1, c2 = st.columns(2)
-    c1.metric(f"Expected in the next {h} hours", f"{ahead['forecast'].sum():.0f}",
-              help="Sum of the forecasts for the coming bins (expected values, so not whole ships)")
+    level = cfg["forecast"]["range_level"]
+    total = ahead["forecast"].sum()
+    low, high = poisson_range(pd.Series([total]), level)
+    c1.metric(f"Expected in the next {h} hours", f"{total:.0f} ({low[0]:.0f} to {high[0]:.0f})",
+              help="Sum of the forecasts for the coming bins (expected values, so not whole ships), and its "
+              f"{level:.0%} likely range, treating the bins as independent Poisson counts")
     seen = past["actual"].dropna()
     c2.metric(f"Entered in the last {dash['forecast_past_hours']} hours", f"{seen.sum():.0f}" if len(seen) else "n/a",
               help="Counted at the sea entrance gate in the complete bins with data")
     st.altair_chart(forecast_chart(window, dash["timezone"], as_of), width="stretch")
+    tested = saved.get("test_forecasts")
+    held = f"{range_coverage(tested['actual'], tested['model'], level)['inside']:.0%}" if tested is not None else "n/a"
     source = (f"live gate crossings, {known} of the last 8 days available" if feed == "Live"
               else "NOAA gate counts (the model was trained on these days too, so not a test)")
     st.caption(
         f"""
 - {tag("forecast", "Forecast", "━")}: expected cargo ships and tankers entering at the sea entrance, per {b}-hour bin,
   made a day ahead. Left of "now", it shows what was forecast a day earlier.
+- {tag("range", "Likely range", "▮")}: the counts a Poisson forecast gives at least {level:.0%} probability. Counts
+  are whole and small, so it holds more: {held} of actual counts on the test days.
 - {tag("actual", "Actual", "▮")}: ships that came in (bins with a feed outage are left out).
 - Data: {source}. Model: {saved['file']} (details on the Models page).
 """,

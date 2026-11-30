@@ -80,18 +80,19 @@ def coverage_ends(days: list[date]) -> dict[date, datetime]:
 def feed_down_minutes(
     counts: pd.Series, days: list[date], fraction: float, until: datetime | None = None
 ) -> pd.DatetimeIndex:
-    """Minutes on `days` with fewer reports than `fraction` x that day's median reports per minute.
+    """Minutes on `days` with fewer reports than `fraction` x that day's median reports per minute, or none.
 
     `counts` is reports per minute indexed by the minute's start (naive UTC); minutes missing from it count
-    as zero. In a stream, minutes after `until` (the last minute counted so far) are left out. Returns the
-    start of each outage minute.
+    as zero. A minute without reports is always down: on a day the feed covers for under 12 hours (the live
+    history's first day), the median is zero and the fraction alone would flag nothing. In a stream, minutes
+    after `until` (the last minute counted so far) are left out. Returns the start of each outage minute.
     """
     minutes = pd.DatetimeIndex(np.concatenate([pd.date_range(d, periods=1440, freq="min") for d in sorted(days)]))
     if until is not None:
         minutes = minutes[minutes <= until]
     n = counts.reindex(minutes, fill_value=0)
     day_median = n.groupby(n.index.date).transform("median")
-    return n.index[n < fraction * day_median]
+    return n.index[(n < fraction * day_median) | (n == 0)]
 
 
 def _seconds(values: Any) -> np.ndarray:

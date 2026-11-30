@@ -17,9 +17,13 @@ paths:
   forecast_models: data/models/forecast  # versioned forecast model files written by make train
   ship_lanes: data/models/ship_lanes.parquet  # cells where cargo ships and tankers move, learned by the off-route job
   offroute: data/offroute        # off-route reports on the test days (Parquet by date)
-  eval: data/eval                # detector evaluation on injected anomalies (make evaluate); never read by training or serving
+  eval: data/eval                # detector evaluation on injected anomalies (make evaluate) and the forecast's rolling-origin scores (make rolling); never read by training or serving
   crossings: data/crossings      # one row per gate crossing (Parquet by date)
   crossings_hourly: data/crossings_hourly.parquet  # crossings per hour, gate, direction, and vessel group, zeros included
+  tides: data/tides                # NOAA tide predictions (make tides): hourly.parquet and high_low.parquet
+  port_stays: data/port_stays.parquet  # one row per arrival of the forecast's vessel groups at its gate, with the stay (make stays)
+  live_crossings: data/live/crossings  # the same from the live history (make gates SOURCE=live), for scoring the forecast on the live feed
+  live_crossings_hourly: data/live/crossings_hourly.parquet  # never read by training
   data_dictionary: docs/DATA_DICTIONARY.md   # shown on the dashboard's Data Dictionary page
 
 spark:
@@ -106,6 +110,7 @@ dashboard:
   timezone: America/New_York     # display only; stored timestamps stay UTC
   history_step_minutes: 5        # history page: time slider step, and how far Play advances per tick
   play_seconds: 1                # history page: seconds between Play ticks
+  stay_days: 7                   # history page: port stay curves end this many days after arrival
 
 replay:
   speed: 10                      # event time runs this many times faster than wall time (one day in 2.4 h); 0 = as fast as possible
@@ -131,6 +136,18 @@ vessel_groups:
   tug_tow: [[31, 32], [52, 52]]
   pleasure_sail: [[36, 37]]
 
+# Tide predictions (make tides) from NOAA CO-OPS, the forecast's tide inputs (`forecast.tides`). Checked 2026-11-30: one
+# request returns a year of hourly levels (t, v in m) or of high and low water (t, v, type H/L), times in GMT.
+tides:
+  url: https://api.tidesandcurrents.noaa.gov/api/prod/datagetter
+  station: "8531680"             # Sandy Hook, NJ, at the sea entrance gate
+  years: [2023, 2024, 2026, 2027]  # the NOAA history, the live weeks, and the live forecast into January
+
+# Port stays (make stays): from an arrival at the forecast's gate (`gates.target`) to the same vessel's next outbound
+# crossing there, for the target's vessel groups. 8 of 4,422 completed stays were under 2 hours, ships turning at the line.
+port_stays:
+  min_hours: 1                   # shorter completed stays are dropped
+
 # Time-based split for everything learned from the history (forecast, off-route lanes): learn from the days
 # before test_start, evaluate on it and after (the last 14-day block, plus 2024-12-15). Never shuffled.
 split:
@@ -144,7 +161,9 @@ forecast:
     commercial: [cargo, tanker, passenger, tug_tow]
     all: [cargo, tanker, passenger, tug_tow, pleasure_sail, other]
   horizon_hours: 24              # day-ahead: a bin's features use only bins starting this long before it or earlier
-  serving_model: gbt             # the model the Live page uses (one of `models`)
+  serving_model: random_forest   # the model the Live page uses (one of `models`); boosted trees until Nov 30, switched after make rolling
+  tides: true                    # tide level and phase at Sandy Hook as inputs (make tides); chosen Nov 30 by make rolling
+  range_level: 0.8               # likely range around a forecast: the central share of a Poisson count with the forecast mean
   keep_versions: 3               # make train keeps the newest this many saved files of each model and bin size
   models:                        # trained and compared by make train (models/forecast.py make_model); fixed, not tuned
     gbt:                         # gradient-boosted trees, Poisson loss

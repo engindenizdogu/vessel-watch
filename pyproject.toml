@@ -12,6 +12,7 @@ dependencies = [
     "pyarrow==25.0.1",
     "duckdb==2.0.0",
     "scikit-learn==1.9.1",
+    "scipy==1.17.1",               # already locked through scikit-learn; imported for Poisson forecast ranges
     "confluent-kafka==2.16.0",
     "websockets==17.3",
     "requests==2.34.2",

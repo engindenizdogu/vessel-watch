@@ -5,8 +5,10 @@ Lags are looked up by timestamp, never by row position: the history is sampled i
 and a row shift would quietly reach across a hole between blocks into a different month.
 """
 
+from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 
@@ -57,3 +59,44 @@ def forecast_features(y: pd.Series, bin_hours: int, horizon_hours: int) -> pd.Da
         "mean_last_day": window_mean(y, bin_hours, horizon_hours - bin_hours, 24),
         "mean_last_week": window_mean(y, bin_hours, horizon_hours - bin_hours, 168),
     }, index=y.index)
+
+
+def tide_features(index: pd.DatetimeIndex, bin_hours: int, hourly: pd.DataFrame, high_low: pd.DataFrame) -> pd.DataFrame:
+    """Tide inputs for bins starting at `index`, from predictions (`make tides`): the mean predicted water level
+    over the bin (`hourly`: ts, height_m), and where the bin's middle falls in the tidal cycle (`high_low`: ts,
+    type H or L), as the sine and cosine of the phase since the previous high water (0 at high water, about half a
+    cycle at low water). Predictions are published years ahead, so these are known at forecast time; a bin outside
+    the predictions gets NaN."""
+    level = hourly.set_index("ts")["height_m"]
+    mean_level = level.groupby(level.index.floor(f"{bin_hours}h")).mean().reindex(index)
+    highs = np.sort(high_low.loc[high_low["type"] == "H", "ts"].to_numpy())
+    mid = (index + pd.Timedelta(hours=bin_hours / 2)).to_numpy()
+    i = np.searchsorted(highs, mid, side="right")
+    inside = (i > 0) & (i < len(highs))
+    i = np.clip(i, 1, len(highs) - 1)
+    phase = 2 * np.pi * (mid - highs[i - 1]) / (highs[i] - highs[i - 1])
+    return pd.DataFrame({
+        "tide_level": mean_level.to_numpy(),
+        "tide_sin": np.where(inside, np.sin(phase), np.nan),
+        "tide_cos": np.where(inside, np.cos(phase), np.nan),
+    }, index=index)
+
+
+Tides = tuple[pd.DataFrame, pd.DataFrame]  # hourly levels and high and low water, from `make tides`
+
+
+def load_tides(cfg: dict[str, Any]) -> Tides | None:
+    """The tide predictions (`make tides`) if the forecast uses them (`forecast.tides`), else None."""
+    if not cfg["forecast"]["tides"]:
+        return None
+    folder = Path(cfg["paths"]["tides"])
+    if not (folder / "hourly.parquet").exists():
+        raise FileNotFoundError(f"forecast.tides is on but {folder} has no predictions: run make tides")
+    return pd.read_parquet(folder / "hourly.parquet"), pd.read_parquet(folder / "high_low.parquet")
+
+
+def model_features(y: pd.Series, bin_hours: int, horizon_hours: int, tides: Tides | None) -> pd.DataFrame:
+    """The forecast models' inputs for each bin of `y`: `forecast_features`, plus `tide_features` when tide
+    predictions are given. Training, evaluation, and serving all build them here."""
+    X = forecast_features(y, bin_hours, horizon_hours)
+    return X if tides is None else X.join(tide_features(y.index, bin_hours, *tides))

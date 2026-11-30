@@ -8,16 +8,16 @@ from datetime import datetime, timezone
 import pandas as pd
 import streamlit as st
 
-from app.charts import detection_chart, forecast_chart, importance_chart, tag, test_block_chart
+from app.charts import detection_chart, forecast_chart, importance_chart, rolling_chart, tag, test_block_chart
 from app.forecasts import all_models, forecast_data, forecast_model
-from models.forecast import MODEL_NAMES
+from models.forecast import MODEL_NAMES, TOD, poisson_range, range_coverage, rolling_summary, tide_effect
 from pipeline.config import load_config
 
 cfg = load_config()
 dash = cfg["dashboard"]
 TZ = dash["timezone"]
-TOD = "time-of-day mean (train)"  # the baseline's name in the scores from `make train`
 LIVE_DAYS = 7
+LEVEL = cfg["forecast"]["range_level"]
 FEATURES = {
     "hour_of_day": "Hour of day",
     "day_of_week": "Day of week",
@@ -26,6 +26,9 @@ FEATURES = {
     "same_time_mean_7d": "Same time, mean of the last 7 days",
     "mean_last_day": "Mean of the last day",
     "mean_last_week": "Mean of the last week",
+    "tide_level": "Tide: predicted water level",
+    "tide_sin": "Tide: place in the cycle (sine)",
+    "tide_cos": "Tide: place in the cycle (cosine)",
 }
 
 
@@ -44,6 +47,7 @@ def notes(text: str) -> None:
 
 
 MODEL, TOD_MEAN, ACTUAL = tag("forecast", "Model", "━"), tag("baseline", "Time-of-day mean", "┅"), tag("actual", "Actual", "▮")
+RANGE = tag("range", "Likely range", "▮")
 
 
 def compare_models(bin_hours: int, kinds: list[str]) -> None:
@@ -64,6 +68,70 @@ def compare_models(bin_hours: int, kinds: list[str]) -> None:
 """)
 
 
+@st.cache_data(ttl=600)
+def rolling_scores() -> pd.DataFrame | None:
+    """Per-block scores of the rolling-origin evaluation (`make rolling`); None if it has not run."""
+    path = cfg["paths"]["eval"] / "forecast_rolling.parquet"
+    return pd.read_parquet(path) if path.exists() else None
+
+
+def rolling_section(bin_hours: int) -> None:
+    """The rolling-origin evaluation for `bin_hours` bins: each model against the time-of-day mean, block by block."""
+    st.markdown("**Across the test blocks (rolling origin)**")
+    both = rolling_scores()
+    both = None if both is None else both[both["bin_hours"] == bin_hours]
+    tides = cfg["forecast"]["tides"]
+    rows = None if both is None else both[(both["scope"] == "every bin") & (both["tides"] == tides)]
+    if rows is None or rows.empty:
+        st.info("Not run yet for this bin size and these inputs: run `make rolling`.")
+        return
+    summary = rolling_summary(rows).set_index("forecast")
+    models = [name for name in MODEL_NAMES.values() if name in summary.index]
+    n = int(summary.loc[TOD, "blocks"])
+    mae = rows.pivot(index="fold", columns="forecast", values="MAE")
+    span = pd.Timedelta(days=cfg["history"]["block_days"] - 1)
+    labels = {fold: f"{fold:%b %d} to {fold + span:%b %d, %Y}" for fold in mae.index}
+    blocks = pd.DataFrame([{
+        "model": m, "block": labels[fold], "diff": mae.loc[fold, m] - mae.loc[fold, TOD],
+        "model_mae": mae.loc[fold, m], "tod_mae": mae.loc[fold, TOD],
+    } for m in models for fold in mae.index])
+    means = pd.DataFrame([{"model": m, "diff": summary.loc[m, "MAE vs time-of-day"],
+                           "better": f"{summary.loc[m, 'blocks better']} of {n} blocks"} for m in models])
+    st.altair_chart(rolling_chart(blocks, means), width="stretch")
+    table = pd.DataFrame([{
+        "Forecast": name if name != TOD else "Time-of-day mean (baseline)",
+        "MAE": summary.loc[name, "MAE"], "RMSE": summary.loc[name, "RMSE"],
+        **({"MAE vs time-of-day": summary.loc[name, "MAE vs time-of-day"], "± sd": summary.loc[name, "difference sd"],
+            "Lower MAE in": f"{summary.loc[name, 'blocks better']} of {n}"} if name != TOD else {}),
+    } for name in [*models, TOD]]).round(3)
+    st.dataframe(table, hide_index=True, width="stretch")
+    always = [m for m in models if summary.loc[m, "blocks better"] == n]
+    verdict = (f"Only the {' and the '.join(m.lower() for m in always)} beat the time-of-day mean in every block."
+               if always else "No model beats the time-of-day mean in every block.")
+    notes(f"""
+- Each of the {n} sampled blocks of {cfg['history']['block_days']} days from {cfg['split']['test_start']:%B %d, %Y}
+  on is tested in turn, after training only on the days before it; MAE and RMSE are means over the blocks.
+- {tag("range", "Dots", "●")}: one block each; {tag("forecast", "tick", "┃")}: the mean. Left of the dashed line is
+  better than the time-of-day mean. A model with dots on both sides has no reliable edge.
+- {verdict} Blocks differ in how busy they are, so the difference within each block, and its spread (± sd), is
+  the fairer comparison.
+""")
+    if tides and both["tides"].nunique() == 2:
+        effect = tide_effect(both)
+        st.markdown("**What the tide inputs add**")
+        st.dataframe(pd.DataFrame({
+            "Model": effect["forecast"], "MAE without tides": effect["without"], "MAE with tides": effect["with tides"],
+            "Difference": effect["difference"], "± sd": effect["difference sd"],
+            "Lower MAE in": [f"{b} of {n}" for b, n in zip(effect["blocks better"], effect["blocks"])],
+        }).round(3), hide_index=True, width="stretch")
+        notes("""
+- The same blocks, run without and with the tide inputs: NOAA's predicted water level at Sandy Hook and where the
+  bin falls in the tidal cycle. Predictions are published years ahead, so a day-ahead forecast may use them.
+- Ships drawing the most water time the channel with the tide: arrivals peak 1.5 to 2.5 hours before high water.
+  The tidal cycle (12.4 hours) drifts against the clock, so the time-of-day mean cannot see this.
+""")
+
+
 def score_table(table: pd.DataFrame) -> pd.DataFrame:
     return table.rename_axis("Forecast").reset_index().rename(columns={"bins": "Bins"}).round(3)
 
@@ -77,7 +145,8 @@ def forecast_tab() -> None:
     bullets(f"""
 - **Forecasts** cargo ships and tankers entering at the sea entrance gate, per time bin, a day ahead.
 - **Three models**, trained offline (`make train`) on the NOAA history with the same features: gradient-boosted
-  trees (used on the Live page), Poisson regression, and a random forest.
+  trees, Poisson regression, and a random forest. The Live page uses the
+  {MODEL_NAMES[cfg['forecast']['serving_model']].lower()}.
 - **Tested** on the days from {cfg['split']['test_start']:%B %d, %Y} on, after training only on earlier days.
 - **The bar to beat:** the {TOD_MEAN}, the average count at that time of day in the training days.
 """)
@@ -88,6 +157,7 @@ def forecast_tab() -> None:
                          f"{dash['forecast_bin_hours']}-hour one")
     kinds = [k for k in MODEL_NAMES if forecast_model(bin_hours, k) is not None]
     compare_models(bin_hours, kinds)
+    rolling_section(bin_hours)
     serving = cfg["forecast"]["serving_model"]
     kind = st.radio("Model", kinds, index=kinds.index(serving) if serving in kinds else 0, horizontal=True,
                     format_func=MODEL_NAMES.get, help="Shows the chosen model's details below")
@@ -120,9 +190,21 @@ def forecast_tab() -> None:
 
     st.subheader("Test days: forecast against actual")
     if "test_forecasts" in saved:
-        st.altair_chart(test_block_chart(saved["test_forecasts"], bin_hours, TZ, TOD), width="stretch")
+        tested = saved["test_forecasts"].copy()
+        tested["low"], tested["high"] = poisson_range(tested["model"], LEVEL)
+        st.altair_chart(test_block_chart(tested, bin_hours, TZ, TOD), width="stretch")
+        cover = range_coverage(tested["actual"], tested["model"], LEVEL)
+        r1, r2, r3 = st.columns(3)
+        r1.metric("Actual counts in the likely range", f"{cover['inside']:.0%}",
+                  help=f"Share of test bins whose actual count fell inside the model's {LEVEL:.0%} likely range")
+        r2.metric("Expected if Poisson", f"{cover['expected']:.0%}",
+                  help="The share a Poisson count with the forecast mean would put inside, averaged over the test bins")
+        r3.metric("Test bins", f"{cover['bins']:,}")
         notes(f"""
 - {ACTUAL}: ships that came in per {bin_hours}-hour bin; {MODEL}: its forecast; {TOD_MEAN}: the baseline.
+- {RANGE}: the counts a Poisson count with the forecast mean reaches with at least {LEVEL:.0%} probability. Counts
+  are whole and small, so the range holds more than {LEVEL:.0%}; the check is whether the actual counts land
+  inside as often as a Poisson count would. Fewer would mean arrivals vary more than the model assumes.
 - The test days are blocks of consecutive days, so the chart jumps between blocks.
 """)
     else:
@@ -164,13 +246,17 @@ def forecast_tab() -> None:
         if "time_of_day_means" in saved:
             tod_live = past["bin"].dt.strftime("%H:%M").map(saved["time_of_day_means"])
             errors["tod"] = (tod_live - past["actual"]).abs().mean()
-        m1, m2, m3 = st.columns(3)
+        cover = range_coverage(past["actual"], past["forecast"], LEVEL)
+        m1, m2, m3, m4 = st.columns(4)
         m1.metric("Bins with live data", f"{len(past)}", help="Complete bins without a feed outage")
         m2.metric("Model MAE (live)", f"{errors['model']:.3f}")
         m3.metric("Time-of-day mean MAE (live)", f"{errors['tod']:.3f}" if "tod" in errors else "n/a")
+        m4.metric("In the likely range (live)", f"{cover['inside']:.0%}",
+                  help=f"Share of live bins whose actual count fell inside the model's {LEVEL:.0%} likely range; "
+                  f"{cover['expected']:.0%} if counts were Poisson with the forecast mean")
     st.altair_chart(forecast_chart(window, TZ, now), width="stretch")
     notes(f"""
-- {tag("forecast", "Forecast", "━")} made a day before each bin, against {tag("actual", "actual", "▮")} live gate crossings.
+- {tag("forecast", "Forecast", "━")} made a day before each bin, with its {RANGE}, against {tag("actual", "actual", "▮")} live gate crossings.
 - {known} of the last 8 days have live data. Live data come from AISStream, training from NOAA: this checks
   whether the model carries over.
 """)

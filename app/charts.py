@@ -1,6 +1,7 @@
 """Map and chart components shared by the dashboard pages."""
 
 from datetime import datetime
+from typing import Any
 
 import altair as alt
 import pandas as pd
@@ -35,7 +36,7 @@ TRIANGLE_OUTLINE = 7  # atlas pixels: about 1.5 px around the smallest triangles
 
 # The map's colors as text, so page text and legends can name a map element in its own color and symbol.
 HEX = {"vessel": "#2a78d6", "gate": "#eb6834", "spot": "#6e6e6e", "alert": "#d03b3b", "focus": "#199e70",
-       "outline": "#808080", "forecast": SELECTED, "actual": ACTUAL, "baseline": BASELINE}
+       "outline": "#808080", "forecast": SELECTED, "actual": ACTUAL, "baseline": BASELINE, "range": OTHER}
 GLYPH = {"vessel": "▲", "stopped": "●", "gate": "━", "spot": "◯", "alert": "◯", "focus": "▲", "outline": "▭"}
 
 
@@ -235,9 +236,24 @@ def hourly_chart(df: pd.DataFrame, selected: str) -> alt.Chart:
     )
 
 
+RANGE = "Likely range"
+
+
+def _range_band(base: dict[str, Any], low: pd.Series, high: pd.Series, x_scale: alt.Scale, color: alt.Color) -> alt.Chart:
+    """The forecast's likely range (`models.forecast.poisson_range`) as a light blue box over each bin, from `low`
+    to `high` ships; `base` holds the bins' start, end, and period label."""
+    rows = pd.DataFrame(base | {"low": low.to_numpy(), "high": high.to_numpy(), "series": RANGE}).dropna(subset=["low"])
+    rows["range"] = rows["low"].astype(int).astype(str) + " to " + rows["high"].astype(int).astype(str) + " ships"
+    return alt.Chart(rows).mark_rect(opacity=0.45).encode(
+        x=alt.X("start:T", scale=x_scale), x2="end:T", y="low:Q", y2="high:Q", color=color,
+        tooltip=[alt.Tooltip("period:N", title="Time"), alt.Tooltip("range:N", title=RANGE)],
+    )
+
+
 def forecast_chart(window: pd.DataFrame, tz: str, now: datetime) -> alt.LayerChart:
-    """Actual counts as gray bars spanning each bin and the forecast as a blue line through the bin middles,
-    with a rule at `now` (naive UTC). Times are shown in `tz`; `window` comes from `models.forecast.forecast_window`."""
+    """Actual counts as gray bars spanning each bin, the forecast as a blue line through the bin middles over its
+    likely range (light blue boxes), and a rule at `now` (naive UTC). Times are shown in `tz`; `window` comes from
+    `app.forecasts.forecast_data` (`models.forecast.forecast_window` plus the range's `low` and `high`)."""
     def local(ts: pd.Series | pd.DatetimeIndex) -> pd.Series:
         return pd.Series(pd.DatetimeIndex(ts).tz_localize("UTC").tz_convert(tz).tz_localize(None))
 
@@ -252,8 +268,8 @@ def forecast_chart(window: pd.DataFrame, tz: str, now: datetime) -> alt.LayerCha
     ]).dropna(subset=["value"])
     # Local wall-clock times stored as naive values on a UTC scale, so the browser's own time zone is not applied.
     x_scale = alt.Scale(type="utc")
-    color = alt.Color("series:N", title=None, scale=alt.Scale(domain=["Actual", "Forecast"], range=[ACTUAL, SELECTED]),
-                      legend=alt.Legend(orient="top"))
+    color = alt.Color("series:N", title=None, legend=alt.Legend(orient="top"),
+                      scale=alt.Scale(domain=["Actual", "Forecast", RANGE], range=[ACTUAL, SELECTED, OTHER]))
     tooltip = [alt.Tooltip("period:N", title="Time"), alt.Tooltip("series:N", title="Series"),
                alt.Tooltip("value:Q", title="Ships", format=".2~f")]
     base = alt.Chart(rows)
@@ -269,12 +285,14 @@ def forecast_chart(window: pd.DataFrame, tz: str, now: datetime) -> alt.LayerCha
     rule = alt.Chart(now_df).mark_rule(strokeDash=[4, 4], color="#898781").encode(x=alt.X("t:T", scale=x_scale))
     label = alt.Chart(now_df).mark_text(text="now", align="left", dx=4, dy=-4, baseline="top", color="#898781").encode(
         x=alt.X("t:T", scale=x_scale), y=alt.value(0))
-    return alt.layer(bars, line, rule, label).properties(height=260)
+    band = _range_band({"start": start, "end": end, "period": period}, window["low"], window["high"], x_scale, color)
+    return alt.layer(band, bars, line, rule, label).properties(height=260)
 
 
 def test_block_chart(tested: pd.DataFrame, bin_hours: int, tz: str, baseline: str) -> alt.LayerChart:
-    """The test block: actual counts as gray bars per bin, the model's forecast as a blue line, and `baseline` (a
-    column of `tested`, from `make train`) as a dashed orange line. Times in `tz`."""
+    """The test block: actual counts as gray bars per bin, the model's forecast as a blue line over its likely
+    range (`low` to `high`, light blue boxes), and `baseline` (a column of `tested`, from `make train`) as a dashed
+    orange line. Times in `tz`."""
     start = pd.Series(pd.DatetimeIndex(tested["bin"]).tz_localize("UTC").tz_convert(tz).tz_localize(None))
     step = pd.Timedelta(hours=bin_hours)
     period = start.dt.strftime("%a %b %d, %H:%M") + " to " + (start + step).dt.strftime("%H:%M")
@@ -286,7 +304,8 @@ def test_block_chart(tested: pd.DataFrame, bin_hours: int, tz: str, baseline: st
     ]).dropna(subset=["value"])
     x_scale = alt.Scale(type="utc")  # local wall-clock values, shown as stored
     color = alt.Color("series:N", title=None, legend=alt.Legend(orient="top"),
-                      scale=alt.Scale(domain=["Actual", "Model", "Time-of-day mean"], range=[ACTUAL, SELECTED, BASELINE]))
+                      scale=alt.Scale(domain=["Actual", "Model", "Time-of-day mean", RANGE],
+                                      range=[ACTUAL, SELECTED, BASELINE, OTHER]))
     tooltip = [alt.Tooltip("period:N", title="Time"), alt.Tooltip("series:N", title="Series"),
                alt.Tooltip("value:Q", title="Ships", format=".2~f")]
     chart = alt.Chart(rows)
@@ -300,7 +319,57 @@ def test_block_chart(tested: pd.DataFrame, bin_hours: int, tz: str, baseline: st
         strokeDash=alt.StrokeDash("series:N", legend=None, scale=alt.Scale(domain=["Model", "Time-of-day mean"],
                                                                             range=[[1, 0], [5, 3]])),
     )
-    return alt.layer(bars, lines).properties(height=280)
+    band = _range_band({"start": base["start"], "end": base["end"], "period": period}, tested["low"], tested["high"],
+                       x_scale, color)
+    return alt.layer(band, bars, lines).properties(height=280)
+
+
+def rolling_chart(blocks: pd.DataFrame, means: pd.DataFrame) -> alt.LayerChart:
+    """Each model's MAE minus the time-of-day mean's in each test block of the rolling-origin evaluation: one row
+    per model, a light blue dot per block (`model`, `block`, `diff`, `model_mae`, `tod_mae`) and a dark blue tick at
+    the mean (`model`, `diff`, `better`), with a dashed rule at zero (the time-of-day mean). Left of zero is better."""
+    order = list(dict.fromkeys(blocks["model"]))
+    x = alt.X("diff:Q", title="MAE minus the time-of-day mean's (ships per bin; left is better)")
+    y = alt.Y("model:N", title=None, sort=order, axis=alt.Axis(labelLimit=200))
+    dots = alt.Chart(blocks).mark_point(filled=True, size=90, color=OTHER, opacity=0.9, stroke="white", strokeWidth=1.5).encode(
+        x=x, y=y,
+        tooltip=[alt.Tooltip("model:N", title="Model"), alt.Tooltip("block:N", title="Test block"),
+                 alt.Tooltip("model_mae:Q", title="Model MAE", format=".3f"),
+                 alt.Tooltip("tod_mae:Q", title="Time-of-day mean MAE", format=".3f"),
+                 alt.Tooltip("diff:Q", title="Difference", format="+.3f")],
+    )
+    ticks = alt.Chart(means).mark_tick(color=SELECTED, thickness=3, size=26).encode(
+        x=x, y=y,
+        tooltip=[alt.Tooltip("model:N", title="Model"), alt.Tooltip("diff:Q", title="Mean difference", format="+.3f"),
+                 alt.Tooltip("better:N", title="Lower MAE in")],
+    )
+    zero = alt.Chart(pd.DataFrame({"x": [0]})).mark_rule(strokeDash=[4, 4], color="#898781").encode(x="x:Q")
+    return alt.layer(zero, dots, ticks).properties(height=60 * len(order))
+
+
+def stay_chart(curves: pd.DataFrame) -> alt.LayerChart:
+    """Share of arrivals still in port (`share`, 0-1) against days since arrival (`days`), one step line per
+    `group` in categorical order (blue, orange), labeled at its right end, with a dashed rule at half (where the
+    median stay reads off) and a tooltip on every point (`hours`)."""
+    names = list(dict.fromkeys(curves["group"]))
+    color = alt.Color("group:N", title=None, legend=alt.Legend(orient="top"),
+                      scale=alt.Scale(domain=names, range=[SELECTED, BASELINE][:len(names)]))
+    x = alt.X("days:Q", title="Days since arrival", axis=alt.Axis(tickMinStep=1, format="d"),
+              scale=alt.Scale(domain=[0, float(curves["days"].max())], nice=False))
+    y = alt.Y("share:Q", title="Still in port", scale=alt.Scale(domain=[0, 1]), axis=alt.Axis(format="%"))
+    base = alt.Chart(curves).encode(x=x, y=y, color=color)
+    lines = base.mark_line(strokeWidth=2, interpolate="step-after")
+    hover = base.mark_point(size=120, opacity=0).encode(tooltip=[
+        alt.Tooltip("group:N", title="Vessels"), alt.Tooltip("hours:Q", title="Hours since arrival"),
+        alt.Tooltip("share:Q", title="Still in port", format=".0%")])
+    ends = curves[curves["days"] == curves["days"].max()]
+    labels = alt.Chart(ends).mark_text(align="right", dx=-4, dy=-8, color="#898781").encode(
+        x=x, y=y, text="group:N")
+    half = pd.DataFrame({"share": [0.5], "label": ["half have left"]})
+    rule = alt.Chart(half).mark_rule(strokeDash=[4, 4], color="#898781").encode(y="share:Q")
+    rule_label = alt.Chart(half).mark_text(align="left", dx=4, dy=-6, color="#898781").encode(
+        x=alt.value(0), y="share:Q", text="label:N")
+    return alt.layer(rule, rule_label, lines, hover, labels).properties(height=260)
 
 
 def importance_chart(importance: pd.DataFrame) -> alt.Chart:

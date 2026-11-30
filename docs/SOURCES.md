@@ -86,10 +86,11 @@ Checked 2026-10-22; both downloads return HTTP 200. Contents not yet inspected.
 | Anchorage areas | https://marinecadastre.gov/downloads/data/mc/Anchorage.zip | Candidate anchorage geofences |
 | MarineCadastre data registry | https://marinecadastre.gov/data/ | Other layers (ports, terminals) |
 
-## Context features (optional, for the forecast)
+## Context features (for the forecast)
 
 | What | Link | Notes |
 | :-- | :-- | :-- |
+| NOAA CO-OPS tide predictions, Sandy Hook (8531680) | https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?product=predictions&station=8531680&begin_date=20230101&end_date=20231231&datum=MLLW&time_zone=gmt&units=metric&interval=h&format=json | **Used (Nov 30, `make tides`).** Free, no key. Checked 2026-11-30: one request returns a year of hourly predicted levels (`t` in GMT, `v` in m above MLLW), or with `interval=hilo` the high and low waters (`t`, `v`, `type` H/L). Astronomical predictions, published years ahead, so a day-ahead forecast may use them. Sandy Hook sits at the sea entrance gate |
 | NOAA tides, The Battery (8518750) | https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?station=8518750&product=water_level&datum=MLLW&date=latest&units=metric&time_zone=gmt&format=json&application=vessel-watch | Free, no key. Water level works; wind is not offered at this station. |
 | Open-Meteo historical weather | https://archive-api.open-meteo.com/v1/archive?latitude=40.70&longitude=-74.01&start_date=2024-07-01&end_date=2024-07-01&hourly=wind_speed_10m | Free, no key. Hourly wind works; visibility came back undefined. |
 

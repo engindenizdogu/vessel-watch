@@ -8,13 +8,12 @@ import streamlit as st
 from app.charts import tag
 from app.forecasts import forecast_model
 from app.queries import available_days, gate_rates
-from models.forecast import MODEL_NAMES
+from models.forecast import MODEL_NAMES, TOD
 from pipeline.config import load_config
 
 cfg = load_config()
 dash, box, g, o, f, ev = (cfg[k] for k in ["dashboard", "harbor_bbox", "signal_gap", "offroute", "forecast", "evaluation"])
 target = cfg["gates"]["target"]
-TOD = "time-of-day mean (train)"  # the baseline's name in the scores from `make train`
 
 
 
@@ -51,6 +50,7 @@ digraph {
   edge [color="#7a8fa1", arrowsize=0.6, penwidth=1.2, fontname="Helvetica", fontsize=11, fontcolor="#7a8fa1"];
   ais [label="AISStream\\nlive feed"];
   noaa [label="NOAA archive\\ndaily CSVs"];
+  tides [label="NOAA tide\\npredictions"];
   batch [label="Spark batch\\ncleaning"];
   clean [label="Clean history\\nParquet", shape=cylinder, fillcolor="#ffffff"];
   jobs [label="Batch jobs: gates,\\ngaps, lanes, training"];
@@ -65,6 +65,8 @@ digraph {
   {rank=same; kafka; jobs}
   clean -> kafka [label="replay producer"];
   clean -> jobs -> learned;
+  tides -> jobs;
+  tides -> app [style=dashed, constraint=false];
   kafka -> stream -> serving -> app;
   stream -> history -> app;
   learned -> stream [style=dashed, constraint=false];
@@ -154,7 +156,9 @@ bullets(f"""
 """)
 
 st.subheader("Arrival forecast")
-gbt = forecast_model(dash["forecast_bin_hours"])
+TIDE_INPUTS = ("; and the tide at Sandy Hook from NOAA's predictions (published years ahead): the predicted water "
+               "level and where the bin falls in the tidal cycle" if f["tides"] else "")
+served = forecast_model(dash["forecast_bin_hours"])
 bins = " and ".join(f"{b}-hour" for b in f["bin_hours"])
 bullets(f"""
 - **Target:** cargo ships and tankers entering at the sea entrance gate, per {bins} bin. The Live page shows the
@@ -162,10 +166,13 @@ bullets(f"""
 - **A day ahead:** every input of a bin comes from bins that started {f['horizon_hours']} hours or more before it,
   so a forecast made now covers the next {f['horizon_hours']} hours without using anything it could not know.
 - **Inputs:** hour of day and day of week; the count at the same time a day and a week earlier; the mean at that
-  time over the last 7 days; the mean of the last day and of the last week.
+  time over the last 7 days; the mean of the last day and of the last week{TIDE_INPUTS}.
 - **Models:** {", ".join(MODEL_NAMES.values()).lower()}, all predicting the expected count of a Poisson
   distribution, which suits small counts that are often zero. Their settings are fixed in advance, not tuned on
   the test days. The Live page uses the {MODEL_NAMES[f['serving_model']].lower()}.
+- **Likely range:** a Poisson mean also gives a range of counts, from the smallest to the largest that leave at
+  most {(1 - f['range_level']) / 2:.0%} of the probability on either side, so at least {f['range_level']:.0%} in
+  between (mean 1.5 ships: 0 to 3). It is checked on the test days by how often the actual count lands inside.
 - **Split by time, never shuffled:** trained on the days before {cfg['split']['test_start']:%B %d, %Y}, tested on
   the days from then on. After testing, each model is refitted on all days and saved as a new version.
 - **Baselines to beat:** the same time last week, the same time yesterday, the mean at that time of day over the
@@ -175,13 +182,13 @@ bullets(f"""
 """)
 st.latex(r"\text{MAE} = \frac{1}{n}\sum_{i=1}^{n} \lvert \hat y_i - y_i \rvert"
          r"\qquad \text{RMSE} = \sqrt{\frac{1}{n}\sum_{i=1}^{n} (\hat y_i - y_i)^2}")
-if gbt is not None:
-    scores = {r["forecast"]: r["MAE"] for r in gbt["test_scores"]["all_test_bins"]}
+if served is not None:
+    scores = {r["forecast"]: r["MAE"] for r in served["test_scores"]["all_test_bins"]}
     model, tod = scores["model"], scores[TOD]
     verdict = "below" if model < tod else "not below"
     bullets(f"""
 - **Result:** on the test days, the MAE of the {MODEL_NAMES[f['serving_model']].lower()} model
-  ({gbt['bin_hours']}-hour bins) is {model:.3f}, {verdict} the time-of-day mean's {tod:.3f}. Every score is on
+  ({served['bin_hours']}-hour bins) is {model:.3f}, {verdict} the time-of-day mean's {tod:.3f}. Every score is on
   the Models page.
 """)
 

@@ -1,11 +1,12 @@
 # Data Dictionary
 
-Both sources are cleaned into one shared schema (Table 1), which is what the dashboard shows. Tables 2 and 3 list the raw fields it is built from, Table 4 describes the signal gaps found in the historical data, Table 5 the shutdown spots learned from them, Tables 6 and 7 the vessels crossing the harbor's entrance gates, and Tables 8 and 9 the ship lanes and the off-route reports flagged against them.
+Both sources are cleaned into one shared schema (Table 1), which is what the dashboard shows. Tables 2 and 3 list the raw fields it is built from, Table 4 describes the signal gaps found in the historical data, Table 5 the shutdown spots learned from them, Tables 6 and 7 the vessels crossing the harbor's entrance gates, Tables 8 and 9 the ship lanes and the off-route reports flagged against them, Table 10 how long ships stay in port, and Table 11 the tide predictions the forecast uses.
 
 ## Sources
 
 - **Historical:** NOAA and BOEM MarineCadastre AIS vessel traffic data ([overview](https://hub.marinecadastre.gov/pages/vesseltraffic), [documentation](https://github.com/ocm-marinecadastre/ais-vessel-traffic)). Daily files used here: [2023](https://coast.noaa.gov/htdata/CMSP/AISDataHandler/2023/) and [2024](https://coast.noaa.gov/htdata/CMSP/AISDataHandler/2024/) (2024 only from July 1; earlier 2024 days are listed but do not download).
 - **Live:** [AISStream.io](https://aisstream.io/), a free WebSocket feed of AIS messages ([documentation](https://aisstream.io/documentation)).
+- **Tides:** [NOAA CO-OPS](https://tidesandcurrents.noaa.gov/stationhome.html?id=8531680) tide predictions for Sandy Hook, NJ (station 8531680), at the sea entrance ([API](https://api.tidesandcurrents.noaa.gov/api/prod/)).
 
 ## Table 1. Cleaned position reports (shown on the dashboard)
 
@@ -78,7 +79,7 @@ Other fields in the messages (`RepeatIndicator`, `Raim`, `CommunicationState`, `
 
 ## Table 4. Signal gaps (`make gaps`, stored in `data/gaps/`)
 
-One row per gap: a Class A vessel that was reporting regularly went silent longer than its threshold (see the signal-gap definition in the project plan). Built from the cleaned historical data (Table 1). No gap is raised if a feed outage (a minute with under 25% of the day's median reports) starts before the threshold passes.
+One row per gap: a Class A vessel that was reporting regularly went silent longer than its threshold (see the signal-gap definition in the project plan). Built from the cleaned historical data (Table 1). No gap is raised if a feed outage (a minute with under 25% of the day's median reports, or none) starts before the threshold passes.
 
 | Column        | Type      | Description                                                                                                       |
 | :------------ | :-------- | :---------------------------------------------------------------------------------------------------------------- |
@@ -130,7 +131,9 @@ The forecast target table: one row per UTC hour, gate, direction, and vessel gro
 | `direction` | text      | `in` or `out`.                                                                                                    |
 | `group`     | text      | Vessel group from the AIS type (`vessel_groups` in `config.yaml`): `cargo`, `tanker`, `passenger`, `tug_tow`, `pleasure_sail`, or `other` (any other code, or none). |
 | `crossings` | integer   | Crossings in that hour.                                                                                           |
-| `outage_minutes` | integer | Minutes in that hour when the whole feed was down (under 25% of the day's median reports per minute; the signal-gap outage rule). The forecast treats an hour with 10 or more as missing. |
+| `outage_minutes` | integer | Minutes in that hour when the whole feed was down (under 25% of the day's median reports per minute, or none; the signal-gap outage rule). The forecast treats an hour with 10 or more as missing. |
+
+`make gates SOURCE=live` writes the same table from the live history to `data/live/crossings_hourly.parquet` (and its crossings to `data/live/crossings/`), with only the hours complete by the newest report. `make score-live` scores the forecast on it; training never reads it.
 
 ## Table 8. Ship lanes (`make offroute`, stored in `data/models/ship_lanes.parquet`)
 
@@ -145,3 +148,28 @@ One row per grid cell (0.005° on a side, about 560 m north-south by 420 m east-
 
 One row per position report of a cargo ship or tanker under way (2 knots or more) in a cell with no ships in Table 8: the columns of Table 1 plus `lane_ships` (0). The batch job flags the test days (2024-08-19 on); the streaming job writes the same rows for the live feed to `data/serving/offroute/` (replay: `data/serving/replay/offroute/`). Flagged reports of one ship at most 30 minutes apart are one alert.
 
+
+## Table 10. Port stays (`make stays`, stored in `data/port_stays.parquet`)
+
+One row per arrival of a cargo ship or tanker at the sea entrance gate (an inbound crossing in Table 6), with how long it stayed: until the same vessel's next outbound crossing of that gate, if that comes before the end of its block of consecutive days. Otherwise the stay is cut off where the data end and is only a lower bound. Arrivals followed by another arrival (the departure was missed) and completed stays under 1 hour (ships turning at the line) are left out. The History page estimates the share still in port after each hour from these rows with Kaplan-Meier, which counts the cut-off stays as "stayed at least this long".
+
+| Column        | Type      | Description                                                                                      |
+| :------------ | :-------- | :----------------------------------------------------------------------------------------------- |
+| `mmsi`        | integer   | Vessel identifier.                                                                               |
+| `name`        | text      | Vessel name, if broadcast.                                                                       |
+| `vessel_type` | integer   | AIS ship type code.                                                                              |
+| `group`       | text      | `cargo` or `tanker` (`vessel_groups` in `config.yaml`).                                          |
+| `in_ts`       | timestamp | Inbound crossing (UTC).                                                                          |
+| `out_ts`      | timestamp | Next outbound crossing (UTC); empty if the data ended first.                                     |
+| `hours`       | decimal   | The stay in hours, or, if `left` is false, the hours seen in port until the data ended.          |
+| `left`        | boolean   | True if the ship was seen leaving.                                                               |
+
+## Table 11. Tide predictions (`make tides`, stored in `data/tides/`)
+
+NOAA's astronomical tide predictions for Sandy Hook, NJ (station 8531680), at the sea entrance gate, for the years in `tides.years` in `config.yaml`. They are published years ahead, so the day-ahead forecast may use them without leakage (`forecast.tides`). `hourly.parquet` holds one row per hour; `high_low.parquet` one row per high or low water. From them, each forecast bin gets the mean predicted level over the bin and the sine and cosine of where its middle falls in the cycle since the previous high water.
+
+| Column     | Type      | Description                                                                   |
+| :--------- | :-------- | :---------------------------------------------------------------------------- |
+| `ts`       | timestamp | Time of the prediction (UTC): the hour, or the high or low water.              |
+| `height_m` | decimal   | Predicted water level in meters above mean lower low water (MLLW).             |
+| `type`     | text      | `high_low.parquet` only: `H` for high water, `L` for low water.                |

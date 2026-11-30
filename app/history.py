@@ -1,11 +1,13 @@
-"""History page: the harbor at a chosen time on a cleaned NOAA day, and vessels per hour for that day."""
+"""History page: the harbor at a chosen time on a cleaned NOAA day, vessels per hour for that day, and how long
+cargo ships and tankers stay in port over the whole history."""
 
 from datetime import date, datetime, time, timedelta
 
+import numpy as np
 import pandas as pd
 import streamlit as st
 
-from app.charts import for_display, gate_overlay, hourly_chart, spots_switch, tag, vessel_map
+from app.charts import for_display, gate_overlay, hourly_chart, spots_switch, stay_chart, tag, vessel_map
 from app.focus import (
     follow_panel, follow_track, followed, map_key, scroll_to_map, selectable_table, take_click,
 )
@@ -13,6 +15,7 @@ from app.queries import (
     available_days, gate_rates, latest_positions, load_shutdown_spots, local_to_utc, parquet_glob, vessels_per_hour,
 )
 from pipeline.config import load_config
+from pipeline.stays import hours_until_left, still_in_port
 
 cfg = load_config()
 dash = cfg["dashboard"]
@@ -105,3 +108,52 @@ st.markdown(
     unsafe_allow_html=True,
 )
 history_page()
+
+
+GROUP_NAMES = {"cargo": "Cargo ships", "tanker": "Tankers"}
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def stay_curves() -> tuple[pd.DataFrame, dict[str, float], int, int] | None:
+    """From `make stays`: the share of arrivals still in port, hour by hour for `dashboard.stay_days` days, per
+    vessel group; each group's median stay in hours; the arrivals; and those cut off by the end of the data."""
+    path = cfg["paths"]["port_stays"]
+    if not path.exists():
+        return None
+    stays = pd.read_parquet(path)
+    hours = np.arange(0, dash["stay_days"] * 24 + 1)
+    fine = np.arange(0, stays["hours"].max() + 0.1, 0.1)
+    curves, medians = [], {}
+    for group, g in stays.groupby("group"):
+        name = GROUP_NAMES.get(group, group)
+        curve = still_in_port(g["hours"], g["left"], hours)
+        curves.append(pd.DataFrame({"group": name, "hours": hours, "days": hours / 24, "share": curve.to_numpy()}))
+        medians[name] = hours_until_left(still_in_port(g["hours"], g["left"], fine), 0.5)
+    return pd.concat(curves, ignore_index=True), medians, len(stays), int((~stays["left"]).sum())
+
+
+def stays_section() -> None:
+    st.subheader("Port Stays")
+    data = stay_curves()
+    if data is None:
+        st.info("Run `make stays` (after `make gates`) to see how long ships stay in port.")
+        return
+    curves, medians, arrivals, cut_off = data
+    columns = st.columns(len(medians) + 1)
+    for column, (name, median) in zip(columns, medians.items()):
+        column.metric(f"Median stay, {name.lower()}", f"{median:.0f} h",
+                      help="Half of the arrivals had left by then (Kaplan-Meier estimate, see below)")
+    columns[-1].metric("Arrivals counted", f"{arrivals:,}",
+                       help=f"{cut_off:,} of them were still in port when their block of days ended")
+    st.altair_chart(stay_chart(curves), width="stretch")
+    st.caption(f"""
+- A stay runs from a ship's inbound crossing of the {tag("gate", "sea entrance gate")} (the forecast's) to its next
+  outbound one, for every cargo ship and tanker in the history.
+- The history comes in blocks of {cfg['history']['block_days']} days, so {cut_off:,} of the {arrivals:,} ships
+  ({cut_off / arrivals:.0%}) were still in port when their block ended. Dropping them would make stays look short;
+  the curves (Kaplan-Meier) count them as "stayed at least this long".
+- Few ships are followed for more than a week, so the curves stop at {dash['stay_days']} days.
+""", unsafe_allow_html=True)
+
+
+stays_section()

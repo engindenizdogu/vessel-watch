@@ -8,10 +8,12 @@ import joblib
 
 from models.forecast import (
     MODEL_NAMES, baselines, feature_importance, fit_model, forecast_window, latest_model, model_kind, predict,
-    prune_versions, saved_models, score,
+    TOD, poisson_range, prune_versions, range_coverage, rolling_origin, rolling_summary, saved_models, score,
     time_of_day_mean,
 )
-from pipeline.features import forecast_features, lagged, target_series, window_mean
+from pipeline.features import (
+    forecast_features, lagged, model_features, target_series, tide_features, window_mean,
+)
 
 TARGET = {"gate": "sea_entrance", "direction": "in", "groups": ["cargo", "tanker"]}
 
@@ -197,3 +199,94 @@ def test_prune_versions_keeps_the_newest_of_each_model_and_bin_size(tmp_path):
     deleted = prune_versions(tmp_path, 2)
     assert [f.stem for f in deleted] == ["forecast_3h_20261118T000000Z"]  # the oldest of three 3-hour gbt files
     assert len(list(tmp_path.glob("*.joblib"))) == 4
+
+
+def test_poisson_range_holds_at_least_the_level():
+    low, high = poisson_range(pd.Series([0.5, 1.5, 2.5, np.nan]), 0.8)
+    assert list(low[:3]) == [0, 0, 1] and list(high[:3]) == [1, 3, 5]  # P(0 <= Y <= 1 | 0.5) = 91%, and so on
+    assert np.isnan(low[3]) and np.isnan(high[3])
+
+
+def test_range_coverage_matches_poisson_counts_and_flags_wider_spread():
+    rng = np.random.default_rng(0)
+    mean = pd.Series(rng.uniform(0.3, 3.0, 20_000))
+    cover = range_coverage(pd.Series(rng.poisson(mean)).astype(float), mean, 0.8)
+    assert cover["expected"] >= 0.8 and abs(cover["inside"] - cover["expected"]) < 0.01
+    # Same means, but counts that vary more than Poisson (negative binomial): fewer land inside.
+    spread = pd.Series(rng.negative_binomial(1, 1 / (1 + mean))).astype(float)
+    assert range_coverage(spread, mean, 0.8)["inside"] < cover["expected"] - 0.05
+
+
+def test_range_coverage_skips_unknown_and_masked_bins():
+    y, mean = pd.Series([0.0, 9.0, np.nan, 1.0]), pd.Series([1.0, 1.0, 1.0, np.nan])
+    assert range_coverage(y, mean, 0.8) == range_coverage(y, mean, 0.8, np.array([True, True, True, True]))
+    assert range_coverage(y, mean, 0.8)["bins"] == 2 and range_coverage(y, mean, 0.8)["inside"] == 0.5
+    assert range_coverage(y, mean, 0.8, np.array([True, False, True, True]))["inside"] == 1.0
+
+
+def test_rolling_origin_trains_each_block_only_on_the_days_before_it():
+    days = [str(d.date()) for d in pd.date_range("2024-01-01", periods=42)]
+    rng = np.random.default_rng(1)
+    counts = {(h, "cargo"): int(rng.poisson(2 if h.hour in (8, 9) else 0.3)) for h in pd.date_range(days[0], periods=42 * 24, freq="h")}
+    folds = [(date(2024, 1, 29), date(2024, 2, 4)), (date(2024, 2, 5), date(2024, 2, 11))]
+    models = {"gbt": {"max_iter": 20}, "poisson_glm": {"alpha": 0.01}}
+
+    def run(table):
+        y = target_series(table, TARGET, 1, 10)
+        return rolling_origin(y, forecast_features(y, 1, 24), folds, models)
+
+    rows = run(hourly_table(days, counts))
+    assert set(rows["fold"]) == {date(2024, 1, 29), date(2024, 2, 5)} and set(rows["scope"]) == {"every bin", "shared"}
+    assert (rows[rows.scope == "every bin"].groupby("fold")["bins"].first() == 7 * 24).all()
+    # Changing the last block changes its own scores but never the first block's, which trained before it.
+    later = {k: (9 if k[0] >= pd.Timestamp("2024-02-05") else v) for k, v in counts.items()}
+    changed = run(hourly_table(days, later))
+    first = rows.fold == date(2024, 1, 29)
+    pd.testing.assert_frame_equal(rows[first], changed[first])
+    assert not rows[~first]["MAE"].equals(changed[~first]["MAE"])
+
+
+def test_rolling_summary_counts_blocks_better_than_the_time_of_day_mean():
+    rows = pd.DataFrame({
+        "fold": [1, 1, 2, 2, 3, 3], "forecast": ["model", TOD] * 3,
+        "MAE": [0.9, 1.0, 1.2, 1.0, 0.8, 1.0], "RMSE": [1.0] * 6, "bins": [10] * 6,
+    })
+    summary = rolling_summary(rows).set_index("forecast")
+    assert summary.loc["model", "blocks better"] == 2 and summary.loc["model", "blocks"] == 3
+    assert summary.loc["model", "MAE vs time-of-day"] == pytest.approx((-0.1 + 0.2 - 0.2) / 3)
+    assert summary.loc[TOD, "blocks better"] == 0
+
+
+def test_tide_features_give_the_bin_level_and_its_place_in_the_cycle():
+    hourly = pd.DataFrame({"ts": pd.date_range("2024-01-01", periods=48, freq="h"), "height_m": np.arange(48.0)})
+    high_low = pd.DataFrame({"ts": pd.to_datetime(["2024-01-01 01:30", "2024-01-01 07:30", "2024-01-01 13:30",
+                                                    "2024-01-02 01:30"]), "type": ["H", "L", "H", "H"]})
+    index = pd.date_range("2024-01-01", periods=6, freq="3h")
+    tides = tide_features(index, 3, hourly, high_low)
+    assert list(tides["tide_level"]) == [1, 4, 7, 10, 13, 16]  # mean of each bin's three hours
+    # Bin middles 01:30, 04:30, 07:30, ..., 16:30; high water at 01:30 and 13:30, so a 12-hour cycle.
+    phase = np.arctan2(tides["tide_sin"], tides["tide_cos"]) % (2 * np.pi) / (2 * np.pi)
+    assert list(phase) == pytest.approx([0, 0.25, 0.5, 0.75, 0, 0.25])  # the low water between is not used
+
+
+def test_tide_features_are_missing_outside_the_predictions():
+    hourly = pd.DataFrame({"ts": pd.date_range("2024-01-01", periods=24, freq="h"), "height_m": 1.0})
+    high_low = pd.DataFrame({"ts": pd.to_datetime(["2024-01-01 02:00", "2024-01-01 14:30"]), "type": ["H", "H"]})
+    tides = tide_features(pd.DatetimeIndex(["2023-12-31 12:00", "2024-01-01 06:00", "2024-01-02 06:00"]), 1, hourly, high_low)
+    assert tides["tide_sin"].isna().tolist() == [True, False, True]
+    assert tides["tide_level"].isna().tolist() == [True, False, True]
+
+
+def test_a_model_trained_with_tides_forecasts_only_with_the_predictions():
+    index = pd.date_range("2024-07-01", periods=24 * 14, freq="h")
+    hours = pd.date_range("2024-06-01", "2024-08-01", freq="h")
+    tides = (pd.DataFrame({"ts": hours, "height_m": np.sin(np.arange(len(hours)) / 2)}),
+             pd.DataFrame({"ts": pd.date_range("2024-06-01 03:00", "2024-08-01", freq="745min"), "type": "H"}))
+    y = pd.Series(np.random.default_rng(4).poisson(1.0, len(index)).astype(float), index=index)
+    X = model_features(y, 1, 24, tides)
+    assert {"tide_level", "tide_sin", "tide_cos"} <= set(X.columns) and X["tide_sin"].notna().all()
+    saved = saved_model(y, 1) | {"model": fit_model(X, y, {"max_iter": 20}), "features": list(X.columns)}
+    with pytest.raises(ValueError, match="tide"):
+        forecast_window(saved, pd.DataFrame(), datetime(2024, 7, 20, 15), 24)
+    window = forecast_window(saved, pd.DataFrame(), datetime(2024, 7, 20, 15), 24, tides)
+    assert window["forecast"].notna().all()

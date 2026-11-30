@@ -148,4 +148,6 @@ def test_confirmed_gaps_drops_gaps_that_span_a_feed_outage():
 def test_feed_down_minutes_ignores_minutes_not_counted_yet():
     counts = minute_counts(600, quiet=[100])  # the stream has counted the day up to 09:59
     assert list(feed_down_minutes(counts, [DAY], 0.25, until=counts.index.max())) == [counts.index[100]]
-    assert feed_down_minutes(counts, [DAY], 0.25).empty  # the whole day: the median is 0, nothing is "down"
+    # Without `until`, every minute not counted yet would look like an outage.
+    assert list(feed_down_minutes(counts, [DAY], 0.25)) == list(pd.date_range(counts.index.max(), periods=841,
+                                                                               freq="min")[1:])
