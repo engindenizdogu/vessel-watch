@@ -50,7 +50,7 @@ A box around New York Harbor and its approaches: latitude 40.40° to 40.95° N, 
 - **Models:** gradient-boosted trees (Poisson loss), Poisson regression, and a random forest (Poisson split criterion), all predicting the mean of a Poisson count. Settings were fixed in advance, not tuned on the test days. The Live page uses the **random forest** on 3-hour bins (switched from the boosted trees on November 30 after the rolling-origin results).
 - **Baselines:** same time last week (seasonal naive), same time yesterday, the training days' mean at that time of day, and always zero. The time-of-day mean is the real bar: it beats seasonal naive everywhere.
 - **Split:** by time, never shuffled: trained on the 323 days before August 19, 2024, tested on the 94 days from then on (7 blocks). After testing, each model is refitted on all days and saved.
-- **Metrics:** MAE and RMSE in ships per bin. Hourly MAE rewards forecasting zero (always zero has the lowest hourly MAE, 0.47), so 3-hour bins are the main comparison.
+- **Metrics:** MAE and RMSE in ships per bin. Hourly MAE rewards forecasting zero (always zero has the lowest hourly MAE, 0.48), so 3-hour bins are the main comparison.
 - **How accurate it is:** scored with MAE, the average number of ships the forecast is off by per 3-hour period. Arrivals are small, random counts, so every forecast is off by about one ship per period:
   - On the test days (the 94 days from August 19, 2024, never used for training), the random forest's MAE is 0.96 ships, against 0.99 for the time-of-day mean: about 3% better.
   - On the live weeks (November 12 to 30, 2026, from the live feed, never used for training), the random forest's MAE is 0.86 ships, against 0.89 for the time-of-day mean: about 4% better.

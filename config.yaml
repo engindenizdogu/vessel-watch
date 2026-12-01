@@ -82,7 +82,6 @@ history:
 kafka:
   bootstrap_servers: localhost:9092
   topic_raw: ais.raw
-  topic_alerts: ais.alerts
   partitions: 3
   # Spark connector must match the Spark and Scala build (pyspark 3.5.9, Scala 2.12)
   spark_package: org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.9

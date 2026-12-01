@@ -269,8 +269,9 @@ def forecast_tab() -> None:
         "Model RMSE": scores(m, "all_test_bins").loc["model", "RMSE"], "Time-of-day RMSE": scores(m, "all_test_bins").loc[TOD, "RMSE"],
     } for m in models]).round(3)
     st.dataframe(versions, hide_index=True, width="stretch")
-    notes("""
-- Every model `make train` saved, newest first; the newest of each bin size is in use.
+    notes(f"""
+- Every model `make train` saved, newest first. The Live page uses the newest
+  {MODEL_NAMES[cfg['forecast']['serving_model']].lower()} for {dash['forecast_bin_hours']}-hour bins.
 - Versions with a different "Test from" were tested on different days.
 """)
 
@@ -362,7 +363,8 @@ def detectors_tab() -> None:
 - Planted by shifting {s['route_minutes']} minutes of a cargo ship's or tanker's track sideways, off its course
   ({next(iter(by_shift.values()))['injected']} stretches, the same for every distance).
 - The lanes ({o['cell_deg']}° cells, about 500 m, plus neighbours) tolerate about a kilometre of detour:
-  smaller ones are not caught, and in exchange normal traffic raised no alerts.
+  smaller ones are not caught, and in exchange normal traffic raised few alerts: {route['unmodified']['alerts']} on
+  the test days, {route['unmodified']['per_day']:.1f} a day.
 """)
     forest_table(route["detection"], route.get("forest_detection"), "meters", "Sideways shift (meters)",
                  route["unmodified"].get("forest_budget"))

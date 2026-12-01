@@ -208,7 +208,7 @@ bullets(f"""
   which includes anchored and moored ($m$ = {g['min_stopped_seconds'] // 60} min).
 - **Not raised:** for a vessel last seen within {g['edge_km']:g} km of the box edge (it probably left), past the
   end of the data, or across a **feed outage**, a minute with fewer than {g['outage_fraction']:.0%} of the day's
-  median reports per minute (the archive has some).
+  median reports per minute, or none (the archive has some).
 - **Shutdown spots:** berths where vessels routinely switch AIS off, learned from history: grid cells of
   {g['spot_cell_deg']}° (about 200 m) where {g['spot_min_vessels']} or more vessels went silent for
   {g['spot_min_silence_seconds'] // 3600} hour or more and came back within {g['spot_max_move_km'] * 1000:.0f} m.

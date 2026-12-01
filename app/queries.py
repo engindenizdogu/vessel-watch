@@ -2,6 +2,7 @@
 
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
+from time import sleep
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -12,8 +13,9 @@ POSITION_COLUMNS = ["mmsi", "name", "ts", "lat", "lon", "sog", "cog", "heading",
 
 
 def parquet_glob(folder: Path) -> str:
-    """Glob for every Parquet file under a `date=`-partitioned folder."""
-    return str(folder / "**" / "*.parquet")
+    """Glob for the Parquet files in the `date=` partitions of a folder. A `**` glob would also read Spark's
+    unfinished output (`_temporary/`, `.spark-staging-*/`): half-written files and copies of rows."""
+    return str(folder / "date=*" / "*.parquet")
 
 
 def available_days(folder: Path) -> list[date]:
@@ -28,8 +30,15 @@ def local_to_utc(day: date, t: time, tz: str) -> datetime:
 
 def _query(sql: str, params: list[Any]) -> pd.DataFrame:
     # A connection per query: Streamlit serves each viewer from its own thread.
-    with duckdb.connect() as con:
-        return con.execute(sql, params).df()
+    try:
+        with duckdb.connect() as con:
+            return con.execute(sql, params).df()
+    except duckdb.InvalidInputException:
+        # The stream's gap event and minute count sinks write straight into their date folders, so a file can be
+        # read half-written; it is complete a moment later. Retried once; a file still broken raises.
+        sleep(0.5)
+        with duckdb.connect() as con:
+            return con.execute(sql, params).df()
 
 
 def latest_positions(glob: str, minutes: int, as_of: datetime) -> pd.DataFrame:

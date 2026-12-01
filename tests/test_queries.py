@@ -21,6 +21,16 @@ def write_day(root, day: str, rows: list[tuple[str, int]]) -> None:
     df.to_parquet(folder / "part-0.parquet", index=False)
 
 
+def test_glob_skips_unfinished_spark_output(tmp_path):
+    write_day(tmp_path, "2024-07-01", [("2024-07-01 11:55:00", 1)])
+    write_day(tmp_path / ".spark-staging-1", "2024-07-01", [("2024-07-01 11:56:00", 2)])  # a copy being moved in
+    half = tmp_path / "_temporary" / "0" / "date=2024-07-01"
+    half.mkdir(parents=True)
+    (half / "part-1.parquet").write_bytes(b"PAR1")  # a file still being written
+    df = latest_positions(parquet_glob(tmp_path), 15, datetime(2024, 7, 1, 12))
+    assert df["mmsi"].tolist() == [1]
+
+
 def test_local_to_utc_follows_daylight_saving():
     assert local_to_utc(date(2024, 7, 1), time(14), TZ) == datetime(2024, 7, 1, 18)  # EDT, UTC-4
     assert local_to_utc(date(2023, 12, 1), time(14), TZ) == datetime(2023, 12, 1, 19)  # EST, UTC-5
