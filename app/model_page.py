@@ -8,7 +8,10 @@ from datetime import datetime, timezone
 import pandas as pd
 import streamlit as st
 
-from app.charts import detection_chart, forecast_chart, importance_chart, rolling_chart, tag, test_block_chart
+from app.charts import (
+    card_row, daily_test_chart, detection_chart, forecast_chart, how_to_read, importance_chart, rolling_chart, tag,
+    takeaway, test_block_chart,
+)
 from app.forecasts import all_models, forecast_data, forecast_model
 from models.forecast import MODEL_NAMES, TOD, poisson_range, range_coverage, rolling_summary, tide_effect
 from pipeline.config import load_config
@@ -36,35 +39,89 @@ def scores(saved: dict, which: str) -> pd.DataFrame:
     return pd.DataFrame(saved["test_scores"][which]).set_index("forecast")
 
 
-def bullets(text: str) -> None:
-    """Markdown bullets that may hold colored `tag`s."""
-    st.markdown(text, unsafe_allow_html=True)
-
-
 def notes(text: str) -> None:
     """Small bullets under a chart or table."""
     st.caption(text, unsafe_allow_html=True)
 
 
-MODEL, TOD_MEAN, ACTUAL = tag("forecast", "Model", "━"), tag("baseline", "Time-of-day mean", "┅"), tag("actual", "Actual", "▮")
+def plain(name: str) -> str:
+    """A model or forecast name inside a sentence: lowercase, except proper nouns ("Poisson regression")."""
+    return name if name.startswith("Poisson") else name[0].lower() + name[1:]
+
+
+def pct(value: float) -> str:
+    """A share as a percentage with one decimal when under 10% ("1.5%"), whole otherwise ("94%")."""
+    return f"{value:.1%}" if abs(value) < 0.1 else f"{value:.0%}"
+
+
+MODEL, TOD_MEAN, ACTUAL = tag("forecast", "Model", "━"), tag("baseline", "Time-of-day mean", "┅"), tag("actual", "Actual", "●")
 RANGE = tag("range", "Likely range", "▮")
+
+
+def forecast_cards() -> list[tuple[str, str]]:
+    """The forecast in four boxes: what it predicts, the models, the test days, and the baseline to beat."""
+    return [
+        ("Target", "Cargo ships and tankers entering the harbor at the sea entrance, per time bin, forecast a day "
+                   "ahead."),
+        ("Models", f"Gradient-boosted trees, Poisson regression, and a random forest, trained offline on NOAA history. "
+                   f"The Live page uses the {plain(MODEL_NAMES[cfg['forecast']['serving_model']])}."),
+        ("Tested on", f"The days from {cfg['split']['test_start']:%B %d, %Y} on, after training only on earlier "
+                      "days. Never shuffled."),
+        ("Bar to beat", f"The {TOD_MEAN}: one average count per time slot of the day (00:00 to 03:00, and so on), "
+                        "from the training days, reused unchanged every day."),
+    ]
 
 
 def compare_models(bin_hours: int, kinds: list[str]) -> None:
     """The newest model of each kind against the time-of-day mean, on every test bin."""
-    rows, tod = [], None
+    rows, tod, zero = [], None, None
     for kind in kinds:
         wide = scores(forecast_model(bin_hours, kind), "all_test_bins")
-        tod = wide.loc[TOD]
+        tod, zero = wide.loc[TOD], wide.loc["always zero"]
         rows.append({"Model": MODEL_NAMES[kind], "MAE": wide.loc["model", "MAE"], "RMSE": wide.loc["model", "RMSE"]})
     rows.append({"Model": "Time-of-day mean (baseline)", "MAE": tod["MAE"], "RMSE": tod["RMSE"]})
     table = pd.DataFrame(rows).round(3)
-    best = table.loc[table["MAE"].idxmin(), "Model"]
-    st.markdown("**Models compared**")
+    best = table.loc[table["MAE"].idxmin()]
+    st.subheader("Models compared")
+    if best["Model"].startswith("Time-of-day"):
+        text = f"No model has a lower error than the time-of-day mean ({tod['MAE']:.3f} ships per bin)."
+    else:
+        verb = "have" if best["Model"].endswith("trees") else "has"
+        text = (f"The {plain(best['Model'])} {verb} the lowest error: {best['MAE']:.3f} ships per {bin_hours}-hour bin, "
+                f"{pct(1 - best['MAE'] / tod['MAE'])} below the time-of-day mean ({tod['MAE']:.3f}).")
+    if zero["MAE"] < best["MAE"]:
+        text += (f" Forecasting zero ships scores lower still ({zero['MAE']:.3f}): with {bin_hours}-hour bins most "
+                 "are empty, and MAE rewards forecasting nothing.")
+    takeaway(text)
     st.dataframe(table, hide_index=True, width="stretch")
-    notes(f"""
-- Every test bin, in ships per bin; lower is better. Lowest MAE: **{best}**.
-- Differences of a few thousandths are within noise at this test size.
+    how_to_read("""
+- Every test bin, in ships per bin; lower is better. MAE is the average miss; RMSE weighs big misses more.
+- Differences of a few thousandths are within noise at this test size; the rolling-origin section below checks
+  whether an edge holds across the test blocks.
+""")
+    all_baselines(bin_hours, kinds)
+
+
+def all_baselines(bin_hours: int, kinds: list[str]) -> None:
+    """In a collapsed expander: the models and every baseline on the bins they can all score (those with a value a
+    week earlier), the only place the seasonal-naive baselines appear."""
+    rows, base = [], None
+    for kind in kinds:
+        shared = scores(forecast_model(bin_hours, kind), "shared")
+        rows.append({"Forecast": MODEL_NAMES[kind], "MAE": shared.loc["model", "MAE"], "RMSE": shared.loc["model", "RMSE"]})
+        base = shared.drop(index="model")
+    if base is None:
+        return
+    rows += [{"Forecast": "Time-of-day mean (baseline)" if name == TOD else name.capitalize(), "MAE": r["MAE"],
+              "RMSE": r["RMSE"]} for name, r in base.iterrows()]
+    with st.expander(f"All baselines, on the {int(base['bins'].iloc[0]):,} test bins with a week of history"):
+        st.dataframe(pd.DataFrame(rows).round(3), hide_index=True, width="stretch")
+        notes("""
+- Only bins with a value a week earlier, so every baseline can be scored: a block's first week has none, so the
+  scores differ slightly from the table above.
+- Same time last week (seasonal naive) and same time yesterday each use one past count, a random draw itself, so
+  its noise adds to the error; the time-of-day mean averages hundreds of training days.
+- "Always zero" shows how much MAE rewards forecasting no ships; with 1-hour bins it has the lowest MAE.
 """)
 
 
@@ -77,7 +134,7 @@ def rolling_scores() -> pd.DataFrame | None:
 
 def rolling_section(bin_hours: int) -> None:
     """The rolling-origin evaluation for `bin_hours` bins: each model against the time-of-day mean, block by block."""
-    st.markdown("**Across the test blocks (rolling origin)**")
+    st.subheader("Across the test blocks (rolling origin)")
     both = rolling_scores()
     both = None if both is None else both[both["bin_hours"] == bin_hours]
     tides = cfg["forecast"]["tides"]
@@ -97,7 +154,12 @@ def rolling_section(bin_hours: int) -> None:
     } for m in models for fold in mae.index])
     means = pd.DataFrame([{"model": m, "diff": summary.loc[m, "MAE vs time-of-day"],
                            "better": f"{summary.loc[m, 'blocks better']} of {n} blocks"} for m in models])
+    counts = [f"{plain(m)} in {summary.loc[m, 'blocks better']} of {n}" for m in summary.index if m in models]
+    takeaway(f"Each test block scored on its own, after training on every day before it. Lower error than the "
+             f"time-of-day mean: {', '.join(counts)} blocks.")
     st.altair_chart(rolling_chart(blocks, means), width="stretch")
+    notes(f"{tag('range', 'Dots', '●')}: one block each; {tag('forecast', 'tick', '┃')}: the mean over the blocks. "
+          "Left of the dashed line is better than the time-of-day mean.")
     table = pd.DataFrame([{
         "Forecast": name if name != TOD else "Time-of-day mean (baseline)",
         "MAE": summary.loc[name, "MAE"], "RMSE": summary.loc[name, "RMSE"],
@@ -108,32 +170,61 @@ def rolling_section(bin_hours: int) -> None:
     always = [m for m in models if summary.loc[m, "blocks better"] == n]
     verdict = (f"Only the {' and the '.join(m.lower() for m in always)} beat the time-of-day mean in every block."
                if always else "No model beats the time-of-day mean in every block.")
-    notes(f"""
+    how_to_read(f"""
 - Each of the {n} sampled blocks of {cfg['history']['block_days']} days from {cfg['split']['test_start']:%B %d, %Y}
-  on is tested in turn, after training only on the days before it; MAE and RMSE are means over the blocks.
-- {tag("range", "Dots", "●")}: one block each; {tag("forecast", "tick", "┃")}: the mean. Left of the dashed line is
-  better than the time-of-day mean. A model with dots on both sides has no reliable edge.
+  on is tested in turn, after training only on the days before it (like cross-validation, but never training on
+  later days); MAE and RMSE are means over the blocks.
+- One test period can be lucky: the blocks differ far more from each other than the models do. A model with dots on
+  both sides of the dashed line has no reliable edge.
 - {verdict} Blocks differ in how busy they are, so the difference within each block, and its spread (± sd), is
   the fairer comparison.
 """)
     if tides and both["tides"].nunique() == 2:
         effect = tide_effect(both)
-        st.markdown("**What the tide inputs add**")
+        st.subheader("What the tide inputs add")
+        served = MODEL_NAMES[cfg["forecast"]["serving_model"]]
+        row = effect.set_index("forecast").loc[served] if served in set(effect["forecast"]) else None
+        if row is not None:
+            change = "lowered" if row["difference"] < 0 else "raised"
+            takeaway(f"In the same blocks, the tide inputs {change} the {plain(served)}'s error by "
+                     f"{pct(abs(row['difference']) / row['without'])} ({row['without']:.3f} to {row['with tides']:.3f}), "
+                     f"lower in {int(row['blocks better'])} of {int(row['blocks'])} blocks.")
         st.dataframe(pd.DataFrame({
             "Model": effect["forecast"], "MAE without tides": effect["without"], "MAE with tides": effect["with tides"],
             "Difference": effect["difference"], "± sd": effect["difference sd"],
             "Lower MAE in": [f"{b} of {n}" for b, n in zip(effect["blocks better"], effect["blocks"])],
         }).round(3), hide_index=True, width="stretch")
-        notes("""
+        how_to_read("""
 - The same blocks, run without and with the tide inputs: NOAA's predicted water level at Sandy Hook and where the
   bin falls in the tidal cycle. Predictions are published years ahead, so a day-ahead forecast may use them.
 - Ships drawing the most water time the channel with the tide: arrivals peak 1.5 to 2.5 hours before high water.
-  The tidal cycle (12.4 hours) drifts against the clock, so the time-of-day mean cannot see this.
+  The tidal cycle (12.4 hours) drifts about 50 minutes a day against the clock, so the time-of-day mean cannot see
+  this.
 """)
 
 
-def score_table(table: pd.DataFrame) -> pd.DataFrame:
-    return table.rename_axis("Forecast").reset_index().rename(columns={"bins": "Bins"}).round(3)
+def test_blocks(days: pd.Series, block_days: int) -> pd.Series:
+    """The first day of the sampled block each test day (midnight UTC) belongs to. Blocks are `block_days`
+    consecutive days and never overlap, so a new block starts at the first day `block_days` or more after the
+    previous start (a block whose first day is missing would start a day late)."""
+    starts, start = {}, None
+    for day in sorted(days.unique()):
+        if start is None or day >= start + pd.Timedelta(days=block_days):
+            start = day
+        starts[day] = start
+    return days.map(starts)
+
+
+def daily_totals(tested: pd.DataFrame, bin_hours: int) -> pd.DataFrame:
+    """Test forecasts (`make train`'s `test_forecasts`, with `low`, `high`, `block`) summed per UTC day, on days where
+    every bin has an actual count: day, block, actual, model, baseline (the time-of-day mean), and the likely range of
+    the day's total (its bins treated as independent Poisson counts)."""
+    daily = tested.assign(day=tested["bin"].dt.normalize()).groupby(["day", "block"]).agg(
+        known=("actual", "count"), actual=("actual", "sum"), model=("model", "sum"), baseline=(TOD, "sum"),
+    ).reset_index()
+    daily = daily[daily["known"] == 24 // bin_hours].reset_index(drop=True)
+    daily["low"], daily["high"] = poisson_range(daily["model"], LEVEL)
+    return daily
 
 
 def forecast_tab() -> None:
@@ -142,14 +233,7 @@ def forecast_tab() -> None:
         st.info("No saved model yet. Run `make gates`, then `make train`.")
         return
 
-    bullets(f"""
-- **Forecasts** cargo ships and tankers entering at the sea entrance gate, per time bin, a day ahead.
-- **Three models**, trained offline (`make train`) on the NOAA history with the same features: gradient-boosted
-  trees, Poisson regression, and a random forest. The Live page uses the
-  {MODEL_NAMES[cfg['forecast']['serving_model']].lower()}.
-- **Tested** on the days from {cfg['split']['test_start']:%B %d, %Y} on, after training only on earlier days.
-- **The bar to beat:** the {TOD_MEAN}, the average count at that time of day in the training days.
-""")
+    card_row(forecast_cards())
     bins = sorted({m["bin_hours"] for m in models})
     default = bins.index(dash["forecast_bin_hours"]) if dash["forecast_bin_hours"] in bins else 0
     bin_hours = st.radio("Bin size", bins, index=default, horizontal=True, format_func=lambda b: f"{b} hour{'s' * (b > 1)}",
@@ -157,76 +241,96 @@ def forecast_tab() -> None:
                          f"{dash['forecast_bin_hours']}-hour one")
     kinds = [k for k in MODEL_NAMES if forecast_model(bin_hours, k) is not None]
     compare_models(bin_hours, kinds)
-    rolling_section(bin_hours)
-    serving = cfg["forecast"]["serving_model"]
-    kind = st.radio("Model", kinds, index=kinds.index(serving) if serving in kinds else 0, horizontal=True,
-                    format_func=MODEL_NAMES.get, help="Shows the chosen model's details below")
-    saved = forecast_model(bin_hours, kind)
-    wide = scores(saved, "all_test_bins")
-    model, tod = wide.loc["model"], wide.loc[TOD]
-    name = MODEL_NAMES[kind].lower() + " model"
 
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Model MAE", f"{model['MAE']:.3f}", f"{model['MAE'] - tod['MAE']:+.3f} vs time-of-day mean",
-              delta_color="inverse", help="Mean absolute error on every test bin, in ships per bin; lower is better")
-    c2.metric("Model RMSE", f"{model['RMSE']:.3f}", f"{model['RMSE'] - tod['RMSE']:+.3f} vs time-of-day mean",
-              delta_color="inverse", help="Root mean squared error on every test bin; weighs big misses more")
-    c3.metric("Training bins", f"{saved.get('train_bins', 'n/a'):,}" if "train_bins" in saved else "n/a")
-    c4.metric("Test bins", f"{int(model['bins']):,}")
-    beats = model["MAE"] < tod["MAE"] and model["RMSE"] < tod["RMSE"]
-    margin = min(1 - model["MAE"] / tod["MAE"], 1 - model["RMSE"] / tod["RMSE"])
-    if beats and margin < 0.02:
-        st.info(f"On the test days the {name} beats the time-of-day mean on both MAE and RMSE, but by under 2%: "
-                "within noise at this test size.")
-    elif beats:
-        st.success(f"On the test days the {name} beats the time-of-day mean on both MAE and RMSE.")
-    else:
-        st.warning(f"On the test days the {name} does not beat the time-of-day mean on both MAE and RMSE. More "
-                   "history should help; this is reported as is.")
-    notes(f"""
-- Version {saved['file']}, trained on {saved['trained_on'][0][:10]} to {saved['trained_on'][1][:10]}.
-- Scores come from the fit on the days before {saved['test_start']}; the saved model is refitted on all days.
-""")
+    st.subheader("Model details")
+    with st.container(border=True):
+        serving = cfg["forecast"]["serving_model"]
+        kind = st.radio("Model", kinds, index=kinds.index(serving) if serving in kinds else 0, horizontal=True,
+                        format_func=MODEL_NAMES.get, help="Shows the chosen model's details on the rest of the page")
+        saved = forecast_model(bin_hours, kind)
+        wide = scores(saved, "all_test_bins")
+        model, tod = wide.loc["model"], wide.loc[TOD]
+        name = plain(MODEL_NAMES[kind]) + " model"
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Model MAE", f"{model['MAE']:.3f}", f"{model['MAE'] - tod['MAE']:+.3f} vs time-of-day mean",
+                  delta_color="inverse", help="Mean absolute error on every test bin, in ships per bin; lower is better")
+        c2.metric("Model RMSE", f"{model['RMSE']:.3f}", f"{model['RMSE'] - tod['RMSE']:+.3f} vs time-of-day mean",
+                  delta_color="inverse", help="Root mean squared error on every test bin; weighs big misses more")
+        c3.metric("Training bins", f"{saved.get('train_bins', 'n/a'):,}" if "train_bins" in saved else "n/a")
+        c4.metric("Test bins", f"{int(model['bins']):,}")
+        beats = model["MAE"] < tod["MAE"] and model["RMSE"] < tod["RMSE"]
+        margin = min(1 - model["MAE"] / tod["MAE"], 1 - model["RMSE"] / tod["RMSE"])
+        if beats and margin < 0.02:
+            st.info(f"On the test days the {name} beats the time-of-day mean on both MAE and RMSE, but by under 2%: "
+                    "within noise at this test size.")
+        elif beats:
+            st.success(f"On the test days the {name} beats the time-of-day mean on both MAE and RMSE.")
+        else:
+            st.warning(f"On the test days the {name} does not beat the time-of-day mean on both MAE and RMSE. More "
+                       "history should help; this is reported as is.")
+        notes(f"Version {saved['file']}, trained on {saved['trained_on'][0][:10]} to {saved['trained_on'][1][:10]}. "
+              f"Scores come from the fit on the days before {saved['test_start']}; the saved model is refitted on all "
+              "days.")
 
     st.subheader("Test days: forecast against actual")
     if "test_forecasts" in saved:
         tested = saved["test_forecasts"].copy()
         tested["low"], tested["high"] = poisson_range(tested["model"], LEVEL)
-        st.altair_chart(test_block_chart(tested, bin_hours, TZ, TOD), width="stretch")
+        block_days = cfg["history"]["block_days"]
+        tested["block"] = test_blocks(tested["bin"].dt.normalize(), block_days)
+        daily = daily_totals(tested, bin_hours)
         cover = range_coverage(tested["actual"], tested["model"], LEVEL)
+        miss = {k: (daily[k] - daily["actual"]).abs().mean() for k in ["model", "baseline"]}
+        gap = cover["inside"] - cover["expected"]
+        fit = ("as a calibrated forecast should" if abs(gap) <= 0.02 else
+               "fewer than a Poisson count would: arrivals vary more than the model assumes" if gap < 0 else
+               "more than a Poisson count would: the ranges are wider than needed")
+        takeaway(f"Per day, the model misses by {miss['model']:.2f} ships and the time-of-day mean by "
+                 f"{miss['baseline']:.2f}, out of about {daily['actual'].mean():.0f} a day: day-to-day swings are "
+                 f"mostly chance. Per bin, {pct(cover['inside'])} of actual counts fell in the likely range, {fit} "
+                 f"(Poisson: {pct(cover['expected'])}).")
+        daily_view = "Daily totals"
+        view = st.radio("View", [daily_view, f"One block, {bin_hours}-hour bins"], horizontal=True,
+                        help="Daily totals add up each day's bins; one block shows every bin of one sampled block")
+        if view == daily_view:
+            st.altair_chart(daily_test_chart(daily), width="stretch")
+            notes(f"Each day's total over its {24 // bin_hours} bins (UTC days, NOAA's daily files), on the "
+                  f"{len(daily)} test days where every bin has a count. The time-of-day mean is flat here: its "
+                  f"{24 // bin_hours} slot averages add up to the same {daily['baseline'].iloc[0]:.1f} ships every "
+                  f"day. Switch to one block to see it per slot.")
+        else:
+            span = pd.Timedelta(days=block_days - 1)
+            first = st.selectbox("Test block", sorted(tested["block"].unique()),
+                                 format_func=lambda d: f"{d:%b %d} to {d + span:%b %d, %Y}")
+            st.altair_chart(test_block_chart(tested[tested["block"] == first], bin_hours, TZ, TOD), width="stretch")
+            notes(f"Every {bin_hours}-hour bin of one block of {block_days} days, in New York time. The model's peaks "
+                  "move with the tide from day to day; the time-of-day mean repeats the same day.")
         r1, r2, r3 = st.columns(3)
-        r1.metric("Actual counts in the likely range", f"{cover['inside']:.0%}",
+        r1.metric("Actual counts in the likely range", pct(cover["inside"]),
                   help=f"Share of test bins whose actual count fell inside the model's {LEVEL:.0%} likely range")
-        r2.metric("Expected if Poisson", f"{cover['expected']:.0%}",
+        r2.metric("Expected if Poisson", pct(cover["expected"]),
                   help="The share a Poisson count with the forecast mean would put inside, averaged over the test bins")
         r3.metric("Test bins", f"{cover['bins']:,}")
-        notes(f"""
-- {ACTUAL}: ships that came in per {bin_hours}-hour bin; {MODEL}: its forecast; {TOD_MEAN}: the baseline.
-- {RANGE}: the counts a Poisson count with the forecast mean reaches with at least {LEVEL:.0%} probability. Counts
-  are whole and small, so the range holds more than {LEVEL:.0%}; the check is whether the actual counts land
-  inside as often as a Poisson count would. Fewer would mean arrivals vary more than the model assumes.
-- The test days are blocks of consecutive days, so the chart jumps between blocks.
+        how_to_read(f"""
+- {ACTUAL}: ships that came in; {MODEL}: its forecast, made a day ahead; {TOD_MEAN}: the baseline. In the daily
+  view the time-of-day mean is flat: the same average day, every day.
+- {RANGE}: the counts a Poisson count with the forecast mean reaches with at least {LEVEL:.0%} probability (for a
+  day, its bins treated as independent counts). Counts are whole, so the range holds more than {LEVEL:.0%}.
+- The metrics are per bin, over every test bin: the check is whether the actual counts land in the range as often
+  as a Poisson count would. Fewer would mean arrivals vary more than the model assumes.
 """)
     else:
         st.info("This model was saved before test forecasts were stored. Run `make train` to see them.")
 
-    st.subheader("Scores on the test days")
-    left, right = st.columns(2)
-    with left:
-        st.dataframe(score_table(wide), hide_index=True, width="stretch")
-        notes("Every test bin, in ships per bin; lower is better.")
-    with right:
-        st.dataframe(score_table(scores(saved, "shared")), hide_index=True, width="stretch")
-        notes("""
-- Only bins with a value a week earlier, so every baseline can be scored.
-- "Always zero" shows how much MAE rewards forecasting no ships.
-""")
+    rolling_section(bin_hours)
 
     st.subheader("What the model relies on")
     if "importance" in saved:
         importance = saved["importance"].assign(label=lambda d: d["feature"].map(FEATURES).fillna(d["feature"]))
+        top = importance["label"].head(3).tolist()
+        takeaway(f"{top[0]} matters most, then \"{top[1]}\" and \"{top[2]}\".")
         st.altair_chart(importance_chart(importance), width="stretch")
-        notes("""
+        how_to_read("""
 - How much the model's error grows when one feature is shuffled (test days, 10 shuffles).
 - Near zero: the feature adds nothing the others don't already give.
 - When hour of day dominates, the model is close to a time-of-day profile, so the time-of-day mean is hard to beat.
@@ -247,18 +351,23 @@ def forecast_tab() -> None:
             tod_live = past["bin"].dt.strftime("%H:%M").map(saved["time_of_day_means"])
             errors["tod"] = (tod_live - past["actual"]).abs().mean()
         cover = range_coverage(past["actual"], past["forecast"], LEVEL)
+        versus = f", the time-of-day mean by {errors['tod']:.2f}" if "tod" in errors else ""
+        takeaway(f"On the live feed (AISStream, never used for training), the model misses by {errors['model']:.2f} "
+                 f"ships per bin{versus}; {pct(cover['inside'])} of live counts fell in the likely range.")
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("Bins with live data", f"{len(past)}", help="Complete bins without a feed outage")
         m2.metric("Model MAE (live)", f"{errors['model']:.3f}")
         m3.metric("Time-of-day mean MAE (live)", f"{errors['tod']:.3f}" if "tod" in errors else "n/a")
-        m4.metric("In the likely range (live)", f"{cover['inside']:.0%}",
+        m4.metric("In the likely range (live)", pct(cover["inside"]),
                   help=f"Share of live bins whose actual count fell inside the model's {LEVEL:.0%} likely range; "
-                  f"{cover['expected']:.0%} if counts were Poisson with the forecast mean")
+                  f"{pct(cover['expected'])} if counts were Poisson with the forecast mean")
     st.altair_chart(forecast_chart(window, TZ, now), width="stretch")
-    notes(f"""
-- {tag("forecast", "Forecast", "━")} made a day before each bin, with its {RANGE}, against {tag("actual", "actual", "▮")} live gate crossings.
-- {known} of the last 8 days have live data. Live data come from AISStream, training from NOAA: this checks
-  whether the model carries over.
+    notes(f"{known} of the last 8 days have live data.")
+    how_to_read(f"""
+- {tag("forecast", "Forecast", "━")} made a day before each bin, with its {RANGE}, against {tag("actual", "actual", "●")}
+  live gate crossings, found from the live history with the same rule as the NOAA data.
+- Live data come from AISStream, training from NOAA: this checks whether the model carries over to another source.
+  The live feed is sparser, and live arrivals run below NOAA's levels.
 """)
 
     st.subheader("Saved versions")
@@ -269,11 +378,9 @@ def forecast_tab() -> None:
         "Model RMSE": scores(m, "all_test_bins").loc["model", "RMSE"], "Time-of-day RMSE": scores(m, "all_test_bins").loc[TOD, "RMSE"],
     } for m in models]).round(3)
     st.dataframe(versions, hide_index=True, width="stretch")
-    notes(f"""
-- Every model `make train` saved, newest first. The Live page uses the newest
-  {MODEL_NAMES[cfg['forecast']['serving_model']].lower()} for {dash['forecast_bin_hours']}-hour bins.
-- Versions with a different "Test from" were tested on different days.
-""")
+    notes(f"Every model `make train` saved, newest first. The Live page uses the newest "
+          f"{plain(MODEL_NAMES[cfg['forecast']['serving_model']])} for {dash['forecast_bin_hours']}-hour bins; versions "
+          "with a different \"Test from\" were tested on different days.")
 
 
 @st.cache_data(ttl=600)
@@ -283,33 +390,48 @@ def evaluation() -> dict | None:
     return json.loads(path.read_text()) if path.exists() else None
 
 
-def forest_table(rule: list[dict], forest: list[dict] | None, setting: str, label: str, budget: int | None) -> None:
+def forest_table(detector: str, rule: list[dict], forest: list[dict] | None, setting: str, label: str,
+                 budget: int | None, from_value: float, headline: str) -> None:
     """The rule's detection rate beside the isolation forest's, per injected setting (all vessel states together),
-    when `make evaluate` has scored the forest."""
+    when `make evaluate` has scored the forest. The takeaway compares them on the settings from `from_value` up,
+    which `headline` names."""
     if not forest:
         return
+
     def rates(rows: list[dict]) -> pd.Series:
         t = pd.DataFrame(rows).groupby(setting)[["detected", "injected"]].sum()
         return t["detected"] / t["injected"]
+
+    def overall(rows: list[dict]) -> float:
+        picked = [r for r in rows if r[setting] >= from_value]
+        return sum(r["detected"] for r in picked) / sum(r["injected"] for r in picked)
+
     table = pd.DataFrame({"Rule": rates(rule), "Isolation forest": rates(forest)}).rename_axis(label)
-    st.markdown("**Against an isolation forest**")
+    st.subheader(f"{detector}: against an isolation forest")
+    takeaway(f"Given the same number of alerts, a learned isolation forest caught {overall(forest):.0%} of {headline}, "
+             f"against {overall(rule):.0%} for the rule.")
     st.dataframe((table * 100).round(0).astype(int).astype(str) + "%", width="stretch")
-    notes(f"""
-- An isolation forest learns what normal reports look like from 14 training days and flags the easiest to isolate.
-- Same alert budget as the rule: it may flag {budget:,} unmodified test reports, as many as the rule raised.
-- It finds unusual combinations, not unusual behavior: its budget goes mostly to slow-reporting stopped vessels,
-  so the rule, built for the question, catches far more.
+    how_to_read(f"""
+- An isolation forest is a standard learned anomaly detector that needs no labels: random trees split the data at
+  random, and points that are isolated in few splits score as unusual. This one learned normal reports from 14
+  training days.
+- Same alert budget as the rule: on the real test days it may flag {budget:,} reports, as many as the rule raised,
+  so neither wins by alerting more.
+- It finds what is rare, not the behavior asked about: its budget goes to the most extreme points of normal traffic
+  (such as ships silent for hours at their berth), so the rule, built for the question, catches far more.
 """)
 
 
 def detectors_tab() -> None:
-    bullets(f"""
-- Both {tag("alert", "detectors")} are rules (Live page, Data Dictionary).
-- AIS data has no labels for real anomalies, so known ones are **injected**: planted in copies of normal
-  test-day traffic and run through the unchanged rules (`make evaluate`).
-- **Detection rate:** the share of planted anomalies a detector raises.
-- **Alerts on unmodified traffic:** an upper bound on false alerts, since some may be real.
-""")
+    card_row([
+        ("Detectors", f"Two {tag('alert', 'rules')}: signal gaps (a vessel goes silent) and off-route (a cargo ship or "
+                      "tanker leaves the usual lanes). Rules in the Data Dictionary."),
+        ("No labels", "AIS has no record of real anomalies, so known ones are planted in in-memory copies of normal "
+                      "test-day traffic and run through the unchanged rules."),
+        ("Detection rate", "The share of planted anomalies a detector raises."),
+        ("Alerts on normal traffic", "The rule on the real test days: an upper bound on false alerts, since some may "
+                                     "be real."),
+    ])
     e = evaluation()
     if e is None:
         st.info("No evaluation yet. Run `make evaluate` (after `make gaps` and `make offroute`).")
@@ -318,60 +440,83 @@ def detectors_tab() -> None:
     gap, route = e["gap"], e["offroute"]
 
     st.subheader("Signal gaps")
-    m1, m2, m3 = st.columns(3)
-    long_rates = [r for r in gap["detection"] if r["minutes"] >= 30]
-    caught = sum(r["detected"] for r in long_rates) / sum(r["injected"] for r in long_rates)
-    m1.metric("Detected, silences of 30 min or more", f"{caught:.0%}", help="Moving and stopped vessels together")
-    m2.metric("Alerts on unmodified traffic", f"{gap['unmodified']['per_day']:.0f} a day",
-              help="Gaps outside shutdown spots on the test days; an upper bound on false alerts")
-    m3.metric("Per 100 vessel-days", f"{gap['unmodified']['per_100_vessel_days']:.1f}",
-              help=f"Over {gap['unmodified']['vessel_days']:,} Class A vessel-days")
-    rates = pd.DataFrame(gap["detection"]).assign(series=lambda d: d["state"].str.capitalize())
-    st.altair_chart(detection_chart(rates, "minutes", "Silence injected (minutes)"), width="stretch")
-    g = cfg["signal_gap"]
-    notes(f"""
-- Planted by deleting {s['injections']} stretches of reports per length, where the vessel was reporting normally.
-- The rule waits {g['min_moving_seconds'] // 60} min for a {tag("vessel", "moving", "")} vessel and
-  {g['min_stopped_seconds'] // 60} min for a {tag("baseline", "stopped", "")} one, so shorter silences are not meant to be caught.
-- Longer ones missed are the rule's own exclusions: near the edge of the tracked area, across a feed outage, or not
-  yet reporting regularly.
-""")
-    shown = pd.DataFrame(gap["detection_outside_spots"]).set_index("minutes")
-    table = (pd.DataFrame(gap["detection"]).pivot(index="minutes", columns="state", values="rate")
-             .rename(columns=str.capitalize).assign(**{"Outside shutdown spots": shown["rate"]})
-             .rename_axis(index="Silence (minutes)", columns=None))
-    st.dataframe((table * 100).round(0).astype(int).astype(str) + "%", width="stretch")
-    notes("""
-- "Outside shutdown spots": only the gaps the dashboard shows by default.
-- Silences planted at a berth where vessels routinely switch AIS off are detected but hidden as routine.
-""")
 
-    forest_table(gap["detection"], gap.get("forest_detection"), "minutes", "Silence (minutes)",
-                 gap["unmodified"].get("forest_budget"))
+    def long_share(rows: list[dict]) -> float:
+        """Share detected among the planted silences of 30 minutes or more."""
+        long = [r for r in rows if r["minutes"] >= 30]
+        return sum(r["detected"] for r in long) / sum(r["injected"] for r in long)
+
+    caught, shown = long_share(gap["detection"]), long_share(gap["detection_outside_spots"])
+    u = gap["unmodified"]
+    g = cfg["signal_gap"]
+    moving_short = next((r for r in gap["detection"] if r["state"] == "moving"
+                         and r["minutes"] == g["min_moving_seconds"] // 60), None)
+    short = (f", and {moving_short['rate']:.0%} of moving ships' {moving_short['minutes']}-minute silences"
+             if moving_short else "")
+    takeaway(f"The rule catches {caught:.0%} of silences of 30 minutes or more{short}. Counting only gaps outside "
+             f"routine berths, the ones the Live page shows by default, it is {shown:.0%}. On normal traffic: about "
+             f"{u['per_day']:.0f} alerts a day.")
+    m1, m3, m2 = st.columns(3)
+    m1.metric("Detected, silences of 30 min or more", f"{caught:.0%}",
+              help="Planted silences the rule raised, moving and stopped vessels together")
+    m3.metric("Detected outside routine berths", f"{shown:.0%}",
+              help="Planted silences of 30 min or more detected outside shutdown spots (berths where vessels routinely "
+              "switch AIS off): "
+              "the ones the Live page shows by default. A gap at a shutdown spot is detected but labeled routine and "
+              "hidden until its switch is turned on.")
+    m2.metric("Alerts on unmodified traffic", f"{u['per_day']:.0f} a day",
+              help=f"Gaps outside shutdown spots on the real test days, {u['gaps_outside_spots']:,} in all "
+              f"({u['per_100_vessel_days']:.1f} per 100 Class A vessel-days): an upper bound on false alerts, since "
+              "some silences are real.")
+    shown_series = "Outside routine berths (shown on the Live page)"
+    rates = pd.concat([
+        pd.DataFrame(gap["detection"]).assign(series=lambda d: d["state"].str.capitalize()),
+        pd.DataFrame(gap["detection_outside_spots"]).assign(series=shown_series),
+    ], ignore_index=True)
+    st.altair_chart(detection_chart(rates, "minutes", "Silence injected (minutes)"), width="stretch")
+    notes(f"{s['injections']} planted silences per length. The rule waits {g['min_moving_seconds'] // 60} min for a "
+          f"{tag('vessel', 'moving', '')} vessel and {g['min_stopped_seconds'] // 60} min for a "
+          f"{tag('baseline', 'stopped', '')} one, so shorter silences are not meant to be caught.")
+    how_to_read(f"""
+- Planted by deleting {s['injections']} stretches of reports per length, each where a Class A vessel was reporting
+  normally, at most one per vessel and day; detected if the unchanged rule raises a gap at the last report before it.
+- Longer silences missed are the rule's own exclusions: near the edge of the tracked area, across a feed outage, or
+  not yet reporting regularly.
+- {tag("actual", shown_series, "●")}: moving and stopped vessels together, counting only gaps outside shutdown
+  spots, the ones the Live page shows by default. Silences planted at a berth where vessels routinely switch AIS off
+  are detected but labeled routine and hidden until "Show gaps at routine shutdown spots" is turned on.
+""")
+    forest_table("Signal gaps", gap["detection"], gap.get("forest_detection"), "minutes", "Silence (minutes)",
+                 u.get("forest_budget"), 30, "the planted silences of 30 minutes or more")
 
     st.subheader("Off-route")
-    m1, m2, m3 = st.columns(3)
     by_shift = {r["meters"]: r for r in route["detection"]}
-    for col, meters in zip([m1, m2], [m for m in (1000, 2000) if m in by_shift]):
+    shown_shifts = [m for m in (1000, 2000) if m in by_shift]
+    o = cfg["offroute"]
+    r = route["unmodified"]
+    caught_shifts = " and ".join(f"{by_shift[m]['rate']:.0%} of {m / 1000:g} km detours" for m in shown_shifts)
+    takeaway(f"The rule catches {caught_shifts}; smaller ones stay inside the lanes' buffer. On normal traffic: "
+             f"{r['alerts']} alerts in the test days, {r['per_day']:.1f} a day.")
+    m1, m2, m3 = st.columns(3)
+    for col, meters in zip([m1, m2], shown_shifts):
         col.metric(f"Detected, {meters / 1000:g} km sideways", f"{by_shift[meters]['rate']:.0%}")
-    m3.metric("Alerts on unmodified traffic", f"{route['unmodified']['alerts']}",
-              help=f"Over {route['unmodified']['ship_days']:,} cargo ship and tanker days on the test days")
+    m3.metric("Alerts on unmodified traffic", f"{r['alerts']}",
+              help=f"Over {r['ship_days']:,} cargo ship and tanker days on the test days")
     shifts = pd.DataFrame(route["detection"]).assign(series="Off-route")
     st.altair_chart(detection_chart(shifts, "meters", "Sideways shift injected (meters)"), width="stretch")
-    o = cfg["offroute"]
-    notes(f"""
-- Planted by shifting {s['route_minutes']} minutes of a cargo ship's or tanker's track sideways, off its course
-  ({next(iter(by_shift.values()))['injected']} stretches, the same for every distance).
-- The lanes ({o['cell_deg']}° cells, about 500 m, plus neighbours) tolerate about a kilometre of detour:
-  smaller ones are not caught, and in exchange normal traffic raised few alerts: {route['unmodified']['alerts']} on
-  the test days, {route['unmodified']['per_day']:.1f} a day.
+    notes(f"{next(iter(by_shift.values()))['injected']} planted detours per distance: {s['route_minutes']} minutes of a "
+          "cargo ship's or tanker's track shifted sideways, off its course.")
+    how_to_read(f"""
+- Each stretch is taken where the ship was on the usual lanes, at most one per ship and day, and shifted
+  perpendicular to its course, to a random side; detected if the rule flags any shifted report.
+- The lanes ({o['cell_deg']}° cells, about 500 m, plus their neighbours) tolerate about a kilometre of detour:
+  smaller ones are not caught, and in exchange normal traffic raises few alerts.
 """)
-    forest_table(route["detection"], route.get("forest_detection"), "meters", "Sideways shift (meters)",
-                 route["unmodified"].get("forest_budget"))
+    forest_table("Off-route", route["detection"], route.get("forest_detection"), "meters", "Sideways shift (meters)",
+                 r.get("forest_budget"), 2000, "the planted 2 km detours")
     st.caption(f"Test days from {e['test_start']}; seed {s['seed']}.")
 
 
-st.title("Models")
 forecast, detectors = st.tabs(["Arrival forecast", "Anomaly detectors"])
 with forecast:
     forecast_tab()

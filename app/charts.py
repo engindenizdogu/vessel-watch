@@ -11,9 +11,10 @@ import streamlit as st
 # One hue (blue) from the dataviz reference ramp: the selected hour is the darker step, the rest recede.
 SELECTED = "#2a78d6"
 OTHER = "#86b6ef"
-# Forecast chart: the forecast is the subject (blue line); actual counts are context, in a neutral gray. On the
-# Models page the baseline it is compared with is categorical slot 2 (orange), dashed as a second cue.
-ACTUAL = "#a3a29a"
+# Forecast charts: the forecast is the subject (blue line); actual counts are context, neutral gray dots, dark
+# enough to stand out on the light blue likely range. On the Models page the baseline it is compared with is
+# categorical slot 2 (orange), dashed as a second cue.
+ACTUAL = "#6e6e6e"
 BASELINE = "#eb6834"
 # The base map is always Carto's light "Positron" style (no API key), in both page themes, so the map colors are
 # the light-surface steps: categorical slots 1-2 (vessels blue, gates orange), which pass the palette validator.
@@ -98,11 +99,31 @@ def gate_overlay(lines: list[dict], rates: pd.DataFrame, forecast_gate: str) -> 
     return rows
 
 
+def takeaway(text: str) -> None:
+    """A section's conclusion in a sentence or two, in a callout box at its top; computed from the results."""
+    st.info(text, icon=":material/lightbulb:")
+
+
+def how_to_read(text: str) -> None:
+    """A section's method notes (markdown bullets that may hold colored `tag`s), collapsed under its chart."""
+    with st.expander("How to read this", icon=":material/help:"):
+        st.markdown(text, unsafe_allow_html=True)
+
+
+def card_row(cards: list[tuple[str, str]]) -> None:
+    """A row of bordered boxes (title, text that may hold colored `tag`s), such as a page's introduction; they stack
+    on a phone."""
+    for col, (title, text) in zip(st.columns(len(cards)), cards):
+        with col.container(border=True, height="stretch"):
+            st.markdown(f"**{title}**")
+            st.caption(text, unsafe_allow_html=True)
+
+
 def spots_switch(key: str) -> bool:
-    """The map's switch for the shutdown spot rings (on by default); shared so both pages word it the same."""
-    return st.toggle("Shutdown spots", value=True, key=key,
-                     help="Gray rings on the map: berths where vessels routinely switch AIS off. Only hides them "
-                     "from the map; alerts are still labeled with them.")
+    """The map's switch for the shutdown spot rings (off by default); shared so both pages word it the same."""
+    return st.toggle("Shutdown spots", value=False, key=key,
+                     help="Gray rings on the map: berths where vessels routinely switch AIS off. Only shows or hides "
+                     "them on the map; alerts are labeled with them either way.")
 
 
 def vessel_map(
@@ -251,8 +272,8 @@ def _range_band(base: dict[str, Any], low: pd.Series, high: pd.Series, x_scale: 
 
 
 def forecast_chart(window: pd.DataFrame, tz: str, now: datetime) -> alt.LayerChart:
-    """Actual counts as gray bars spanning each bin, the forecast as a blue line through the bin middles over its
-    likely range (light blue boxes), and a rule at `now` (naive UTC). Times are shown in `tz`; `window` comes from
+    """Actual counts as dark gray dots at each bin's middle, the forecast as a blue line through the bin middles
+    over its likely range (light blue boxes), and a rule at `now` (naive UTC). Times are shown in `tz`; `window` comes from
     `app.forecasts.forecast_data` (`models.forecast.forecast_window` plus the range's `low` and `high`)."""
     def local(ts: pd.Series | pd.DatetimeIndex) -> pd.Series:
         return pd.Series(pd.DatetimeIndex(ts).tz_localize("UTC").tz_convert(tz).tz_localize(None))
@@ -273,12 +294,12 @@ def forecast_chart(window: pd.DataFrame, tz: str, now: datetime) -> alt.LayerCha
     tooltip = [alt.Tooltip("period:N", title="Time"), alt.Tooltip("series:N", title="Series"),
                alt.Tooltip("value:Q", title="Ships", format=".2~f")]
     base = alt.Chart(rows)
-    bars = base.transform_filter(alt.datum.series == "Actual").mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4).encode(
-        x=alt.X("start:T", scale=x_scale, title=f"Time ({tz.split('/')[-1].replace('_', ' ')})",
+    line = base.transform_filter(alt.datum.series == "Forecast").mark_line(strokeWidth=2).encode(
+        x=alt.X("mid:T", scale=x_scale, title=f"Time ({tz.split('/')[-1].replace('_', ' ')})",
                 axis=alt.Axis(format="%a %H:%M", labelAngle=0)),
-        x2="end:T", y=alt.Y("value:Q", title="Cargo ships and tankers entering"), color=color, tooltip=tooltip,
+        y=alt.Y("value:Q", title="Cargo ships and tankers entering"), color=color, tooltip=tooltip,
     )
-    line = base.transform_filter(alt.datum.series == "Forecast").mark_line(strokeWidth=2, point=alt.OverlayMarkDef(size=60)).encode(
+    dots = base.transform_filter(alt.datum.series == "Actual").mark_point(filled=True, size=50, opacity=1).encode(
         x=alt.X("mid:T", scale=x_scale), y="value:Q", color=color, tooltip=tooltip,
     )
     now_df = pd.DataFrame({"t": local(pd.DatetimeIndex([now]))})
@@ -286,11 +307,11 @@ def forecast_chart(window: pd.DataFrame, tz: str, now: datetime) -> alt.LayerCha
     label = alt.Chart(now_df).mark_text(text="now", align="left", dx=4, dy=-4, baseline="top", color="#898781").encode(
         x=alt.X("t:T", scale=x_scale), y=alt.value(0))
     band = _range_band({"start": start, "end": end, "period": period}, window["low"], window["high"], x_scale, color)
-    return alt.layer(band, bars, line, rule, label).properties(height=260)
+    return alt.layer(band, line, dots, rule, label).properties(height=260)
 
 
 def test_block_chart(tested: pd.DataFrame, bin_hours: int, tz: str, baseline: str) -> alt.LayerChart:
-    """The test block: actual counts as gray bars per bin, the model's forecast as a blue line over its likely
+    """The test block: actual counts as dark gray dots per bin, the model's forecast as a blue line over its likely
     range (`low` to `high`, light blue boxes), and `baseline` (a column of `tested`, from `make train`) as a dashed
     orange line. Times in `tz`."""
     start = pd.Series(pd.DatetimeIndex(tested["bin"]).tz_localize("UTC").tz_convert(tz).tz_localize(None))
@@ -309,19 +330,53 @@ def test_block_chart(tested: pd.DataFrame, bin_hours: int, tz: str, baseline: st
     tooltip = [alt.Tooltip("period:N", title="Time"), alt.Tooltip("series:N", title="Series"),
                alt.Tooltip("value:Q", title="Ships", format=".2~f")]
     chart = alt.Chart(rows)
-    bars = chart.transform_filter(alt.datum.series == "Actual").mark_bar(cornerRadiusTopLeft=2, cornerRadiusTopRight=2).encode(
-        x=alt.X("start:T", scale=x_scale, title=f"Time ({tz.split('/')[-1].replace('_', ' ')})",
-                axis=alt.Axis(format="%b %d", labelAngle=0)),
-        x2="end:T", y=alt.Y("value:Q", title="Cargo ships and tankers entering"), color=color, tooltip=tooltip,
+    dots = chart.transform_filter(alt.datum.series == "Actual").mark_point(filled=True, size=35, opacity=1).encode(
+        x=alt.X("mid:T", scale=x_scale), y="value:Q", color=color, tooltip=tooltip,
     )
     lines = chart.transform_filter(alt.datum.series != "Actual").mark_line(strokeWidth=2).encode(
-        x=alt.X("mid:T", scale=x_scale), y="value:Q", color=color, tooltip=tooltip,
+        x=alt.X("mid:T", scale=x_scale, title=f"Time ({tz.split('/')[-1].replace('_', ' ')})",
+                axis=alt.Axis(format="%b %d", labelAngle=0)),
+        y=alt.Y("value:Q", title="Cargo ships and tankers entering"), color=color, tooltip=tooltip,
         strokeDash=alt.StrokeDash("series:N", legend=None, scale=alt.Scale(domain=["Model", "Time-of-day mean"],
                                                                             range=[[1, 0], [5, 3]])),
     )
     band = _range_band({"start": base["start"], "end": base["end"], "period": period}, tested["low"], tested["high"],
                        x_scale, color)
-    return alt.layer(band, bars, lines).properties(height=280)
+    return alt.layer(band, lines, dots).properties(height=280)
+
+
+def daily_test_chart(daily: pd.DataFrame) -> alt.LayerChart:
+    """Test days as daily totals (`day`, `block`, `actual`, `model`, `baseline`, `low`, `high`): actual ships as dark
+    gray dots, the model's forecast as a blue line over its likely range (light blue boxes), and the baseline as a
+    dashed orange line. The lines break between
+    the sampled blocks instead of crossing the months between them. Days are UTC, like NOAA's daily files."""
+    day = pd.Series(pd.to_datetime(daily["day"]).to_numpy())
+    one = pd.Timedelta(days=1)
+    base = {"start": day, "end": day + one, "mid": day + one / 2, "period": day.dt.strftime("%a %b %d, %Y"),
+            "block": daily["block"].astype(str).to_numpy()}
+    rows = pd.concat([
+        pd.DataFrame(base | {"value": daily["actual"].to_numpy(), "series": "Actual"}),
+        pd.DataFrame(base | {"value": daily["model"].round(1).to_numpy(), "series": "Model"}),
+        pd.DataFrame(base | {"value": daily["baseline"].round(1).to_numpy(), "series": "Time-of-day mean"}),
+    ])
+    x_scale = alt.Scale(type="utc")
+    color = alt.Color("series:N", title=None, legend=alt.Legend(orient="top"),
+                      scale=alt.Scale(domain=["Actual", "Model", "Time-of-day mean", RANGE],
+                                      range=[ACTUAL, SELECTED, BASELINE, OTHER]))
+    tooltip = [alt.Tooltip("period:N", title="Day (UTC)"), alt.Tooltip("series:N", title="Series"),
+               alt.Tooltip("value:Q", title="Ships", format=".1~f")]
+    chart = alt.Chart(rows)
+    dots = chart.transform_filter(alt.datum.series == "Actual").mark_point(filled=True, size=45, opacity=1).encode(
+        x=alt.X("mid:T", scale=x_scale, title="Day (UTC)", axis=alt.Axis(format="%b %d", labelAngle=0)),
+        y=alt.Y("value:Q", title="Cargo ships and tankers entering per day"), color=color, tooltip=tooltip,
+    )
+    lines = chart.transform_filter(alt.datum.series != "Actual").mark_line(strokeWidth=2).encode(
+        x=alt.X("mid:T", scale=x_scale), y="value:Q", color=color, detail="block:N", tooltip=tooltip,
+        strokeDash=alt.StrokeDash("series:N", legend=None, scale=alt.Scale(domain=["Model", "Time-of-day mean"],
+                                                                            range=[[1, 0], [5, 3]])),
+    )
+    band = _range_band(base, daily["low"], daily["high"], x_scale, color)
+    return alt.layer(band, lines, dots).properties(height=280)
 
 
 def rolling_chart(blocks: pd.DataFrame, means: pd.DataFrame) -> alt.LayerChart:
@@ -390,9 +445,9 @@ def importance_chart(importance: pd.DataFrame) -> alt.Chart:
 
 def detection_chart(rates: pd.DataFrame, x: str, x_title: str) -> alt.LayerChart:
     """Detection rate (`rate`, 0-1) against an injected setting `x`, one line with points per `series` (in
-    categorical order: blue, orange); with one series there is no legend."""
+    categorical order: blue, orange, then gray for a summary series); with one series there is no legend."""
     names = list(dict.fromkeys(rates["series"]))
-    color = alt.Color("series:N", title=None, scale=alt.Scale(domain=names, range=[SELECTED, BASELINE][:len(names)]),
+    color = alt.Color("series:N", title=None, scale=alt.Scale(domain=names, range=[SELECTED, BASELINE, ACTUAL][:len(names)]),
                       legend=alt.Legend(orient="top") if len(names) > 1 else None)
     base = alt.Chart(rates).encode(
         x=alt.X(f"{x}:O", title=x_title, axis=alt.Axis(labelAngle=0)),

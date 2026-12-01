@@ -116,7 +116,7 @@ def forecast_section(feed: str, as_of: datetime) -> None:
   made a day ahead. Left of "now", it shows what was forecast a day earlier.
 - {tag("range", "Likely range", "▮")}: the counts a Poisson forecast gives at least {level:.0%} probability. Counts
   are whole and small, so it holds more: {held} of actual counts on the test days.
-- {tag("actual", "Actual", "▮")}: ships that came in (bins with a feed outage are left out).
+- {tag("actual", "Actual", "●")}: ships that came in (bins with a feed outage are left out).
 - Data: {source}. Model: {saved['file']} (details on the Models page).
 """,
         unsafe_allow_html=True,

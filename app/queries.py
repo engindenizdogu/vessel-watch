@@ -71,6 +71,14 @@ def latest_report_time(folder: Path) -> datetime | None:
     return None if pd.isna(ts) else ts.to_pydatetime()
 
 
+def row_count(folder: Path) -> int:
+    """Rows in a `date=`-partitioned folder (read from the Parquet metadata, so fast); 0 if it has none yet."""
+    try:
+        return int(_query(f"select count(*) as n from read_parquet('{parquet_glob(folder)}')", [])["n"].iloc[0])
+    except duckdb.IOException:
+        return 0
+
+
 def load_shutdown_spots(path: Path) -> pd.DataFrame:
     """Shutdown spots written by the gap job (lat, lon, vessels, silences, median_silence_h); empty if none yet."""
     try:
