@@ -289,15 +289,18 @@ def forecast_tab() -> None:
                  f"{miss['baseline']:.2f}, out of about {daily['actual'].mean():.0f} a day: day-to-day swings are "
                  f"mostly chance. Per bin, {pct(cover['inside'])} of actual counts fell in the likely range, {fit} "
                  f"(Poisson: {pct(cover['expected'])}).")
-        daily_view = "Daily totals"
-        view = st.radio("View", [daily_view, f"One block, {bin_hours}-hour bins"], horizontal=True,
-                        help="Daily totals add up each day's bins; one block shows every bin of one sampled block")
-        if view == daily_view:
-            st.altair_chart(daily_test_chart(daily), width="stretch")
+        daily_view, side_view = "Daily totals", "Blocks side by side"
+        view = st.radio("View", [daily_view, side_view, f"One block, {bin_hours}-hour bins"], horizontal=True,
+                        help="Daily totals add up each day's bins, on the calendar or with the test blocks side by "
+                        "side; one block shows every bin of one sampled block")
+        if view in (daily_view, side_view):
+            st.altair_chart(daily_test_chart(daily, side_by_side=view == side_view), width="stretch")
+            layout = ("The test blocks sit side by side, with a dashed line between them: the weeks between blocks "
+                      "have no data, so they are left out. " if view == side_view else "")
             notes(f"Each day's total over its {24 // bin_hours} bins (UTC days, NOAA's daily files), on the "
-                  f"{len(daily)} test days where every bin has a count. The time-of-day mean is flat here: its "
-                  f"{24 // bin_hours} slot averages add up to the same {daily['baseline'].iloc[0]:.1f} ships every "
-                  f"day. Switch to one block to see it per slot.")
+                  f"{len(daily)} test days where every bin has a count. {layout}The time-of-day mean is flat here: "
+                  f"its {24 // bin_hours} slot averages add up to the same {daily['baseline'].iloc[0]:.1f} ships "
+                  f"every day. Switch to one block to see it per slot.")
         else:
             span = pd.Timedelta(days=block_days - 1)
             first = st.selectbox("Test block", sorted(tested["block"].unique()),
@@ -485,6 +488,8 @@ def detectors_tab() -> None:
 - {tag("actual", shown_series, "●")}: moving and stopped vessels together, counting only gaps outside shutdown
   spots, the ones the Live page shows by default. Silences planted at a berth where vessels routinely switch AIS off
   are detected but labeled routine and hidden until "Show gaps at routine shutdown spots" is turned on.
+- For this test the shutdown spots are learned from the training days only, so no test day decides which gaps count
+  as routine; the Live page uses spots learned from every day.
 """)
     forest_table("Signal gaps", gap["detection"], gap.get("forest_detection"), "minutes", "Silence (minutes)",
                  u.get("forest_budget"), 30, "the planted silences of 30 minutes or more")

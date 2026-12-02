@@ -290,6 +290,8 @@ with testing:
   {max(ev['shift_meters']):,} m sideways.
 - **Detection rate:** the share of injected anomalies a detector raises. **Alerts on unmodified traffic:** an
   upper bound on false alerts, since some may be real.
+- The shutdown spots and ship lanes used in the test are learned from the training days only, so no test day
+  shapes the rules it is scored on.
 - An **isolation forest**, a learned anomaly detector, gets the same alert budget as each rule for comparison.
   Results on the Models page.
 """)

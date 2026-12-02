@@ -260,13 +260,14 @@ def hourly_chart(df: pd.DataFrame, selected: str) -> alt.Chart:
 RANGE = "Likely range"
 
 
-def _range_band(base: dict[str, Any], low: pd.Series, high: pd.Series, x_scale: alt.Scale, color: alt.Color) -> alt.Chart:
+def _range_band(base: dict[str, Any], low: pd.Series, high: pd.Series, x_scale: alt.Scale, color: alt.Color,
+                x_type: str = "T") -> alt.Chart:
     """The forecast's likely range (`models.forecast.poisson_range`) as a light blue box over each bin, from `low`
-    to `high` ships; `base` holds the bins' start, end, and period label."""
+    to `high` ships; `base` holds the bins' start, end (times, or positions with `x_type` "Q"), and period label."""
     rows = pd.DataFrame(base | {"low": low.to_numpy(), "high": high.to_numpy(), "series": RANGE}).dropna(subset=["low"])
     rows["range"] = rows["low"].astype(int).astype(str) + " to " + rows["high"].astype(int).astype(str) + " ships"
     return alt.Chart(rows).mark_rect(opacity=0.45).encode(
-        x=alt.X("start:T", scale=x_scale), x2="end:T", y="low:Q", y2="high:Q", color=color,
+        x=alt.X(f"start:{x_type}", scale=x_scale), x2=f"end:{x_type}", y="low:Q", y2="high:Q", color=color,
         tooltip=[alt.Tooltip("period:N", title="Time"), alt.Tooltip("range:N", title=RANGE)],
     )
 
@@ -345,21 +346,34 @@ def test_block_chart(tested: pd.DataFrame, bin_hours: int, tz: str, baseline: st
     return alt.layer(band, lines, dots).properties(height=280)
 
 
-def daily_test_chart(daily: pd.DataFrame) -> alt.LayerChart:
-    """Test days as daily totals (`day`, `block`, `actual`, `model`, `baseline`, `low`, `high`): actual ships as dark
-    gray dots, the model's forecast as a blue line over its likely range (light blue boxes), and the baseline as a
-    dashed orange line. The lines break between
-    the sampled blocks instead of crossing the months between them. Days are UTC, like NOAA's daily files."""
+def daily_test_chart(daily: pd.DataFrame, side_by_side: bool = False) -> alt.LayerChart:
+    """Test days as daily totals (`day`, `block`, `actual`, `model`, `baseline`, `low`, `high`; one row per day, in
+    date order): actual ships as dark gray dots, the model's forecast as a blue line over its likely range (light
+    blue boxes), and the baseline as a dashed orange line. The lines break between the sampled blocks instead of
+    crossing the months between them. Days are UTC, like NOAA's daily files.
+
+    `side_by_side` drops the calendar axis: the days are placed one after another, so the blocks sit next to each
+    other with a dashed line between them and their dates along the bottom; no day is added or removed."""
+    height = 280
     day = pd.Series(pd.to_datetime(daily["day"]).to_numpy())
-    one = pd.Timedelta(days=1)
-    base = {"start": day, "end": day + one, "mid": day + one / 2, "period": day.dt.strftime("%a %b %d, %Y"),
+    if side_by_side:
+        x_type, x_scale = "Q", alt.Scale(domain=[0, len(daily)], nice=False, zero=True)
+        start = pd.Series(range(len(daily)), dtype=float)
+        end, mid = start + 1, start + 0.5
+        axis = alt.Axis(labels=False, ticks=False, grid=False, domain=False,
+                        title="Test days, blocks side by side (the weeks between blocks have no data)")
+    else:
+        x_type, x_scale = "T", alt.Scale(type="utc")
+        one = pd.Timedelta(days=1)
+        start, end, mid = day, day + one, day + one / 2
+        axis = alt.Axis(format="%b %d", labelAngle=0, title="Day (UTC)")
+    base = {"start": start, "end": end, "mid": mid, "period": day.dt.strftime("%a %b %d, %Y"),
             "block": daily["block"].astype(str).to_numpy()}
     rows = pd.concat([
         pd.DataFrame(base | {"value": daily["actual"].to_numpy(), "series": "Actual"}),
         pd.DataFrame(base | {"value": daily["model"].round(1).to_numpy(), "series": "Model"}),
         pd.DataFrame(base | {"value": daily["baseline"].round(1).to_numpy(), "series": "Time-of-day mean"}),
     ])
-    x_scale = alt.Scale(type="utc")
     color = alt.Color("series:N", title=None, legend=alt.Legend(orient="top"),
                       scale=alt.Scale(domain=["Actual", "Model", "Time-of-day mean", RANGE],
                                       range=[ACTUAL, SELECTED, BASELINE, OTHER]))
@@ -367,16 +381,30 @@ def daily_test_chart(daily: pd.DataFrame) -> alt.LayerChart:
                alt.Tooltip("value:Q", title="Ships", format=".1~f")]
     chart = alt.Chart(rows)
     dots = chart.transform_filter(alt.datum.series == "Actual").mark_point(filled=True, size=45, opacity=1).encode(
-        x=alt.X("mid:T", scale=x_scale, title="Day (UTC)", axis=alt.Axis(format="%b %d", labelAngle=0)),
+        x=alt.X(f"mid:{x_type}", scale=x_scale, axis=axis),
         y=alt.Y("value:Q", title="Cargo ships and tankers entering per day"), color=color, tooltip=tooltip,
     )
     lines = chart.transform_filter(alt.datum.series != "Actual").mark_line(strokeWidth=2).encode(
-        x=alt.X("mid:T", scale=x_scale), y="value:Q", color=color, detail="block:N", tooltip=tooltip,
+        x=alt.X(f"mid:{x_type}", scale=x_scale), y="value:Q", color=color, detail="block:N", tooltip=tooltip,
         strokeDash=alt.StrokeDash("series:N", legend=None, scale=alt.Scale(domain=["Model", "Time-of-day mean"],
                                                                             range=[[1, 0], [5, 3]])),
     )
-    band = _range_band(base, daily["low"], daily["high"], x_scale, color)
-    return alt.layer(band, lines, dots).properties(height=280)
+    band = _range_band(base, daily["low"], daily["high"], x_scale, color, x_type)
+    if not side_by_side:
+        return alt.layer(band, lines, dots).properties(height=height)
+    # One section per block: a dashed line where it starts (after the first) and its dates along the bottom.
+    blocks = (pd.DataFrame({"block": base["block"], "day": day, "pos": start})
+              .groupby("block", sort=False).agg(first=("day", "min"), last=("day", "max"), lo=("pos", "min"),
+                                                hi=("pos", "max")).reset_index())
+    blocks["label"] = [f"{a:%b} {a.day}–{b.day}" if a.month == b.month else f"{a:%b} {a.day}–{b:%b} {b.day}"
+                       for a, b in zip(blocks["first"], blocks["last"])]
+    blocks["center"] = (blocks["lo"] + blocks["hi"] + 1) / 2
+    gray = "#898781"
+    separators = alt.Chart(blocks[blocks["lo"] > 0]).mark_rule(strokeDash=[4, 4], color=gray).encode(
+        x=alt.X("lo:Q", scale=x_scale))
+    labels = alt.Chart(blocks).mark_text(fontSize=11, color=gray, baseline="bottom", dy=-4).encode(
+        x=alt.X("center:Q", scale=x_scale), y=alt.value(height), text="label:N")
+    return alt.layer(band, separators, lines, dots, labels).properties(height=height)
 
 
 def rolling_chart(blocks: pd.DataFrame, means: pd.DataFrame) -> alt.LayerChart:

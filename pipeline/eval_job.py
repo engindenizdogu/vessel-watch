@@ -1,7 +1,9 @@
 """Evaluate the two detectors on the test days (`split.test_start` on): their alert rate on the unmodified traffic,
 and their detection rate on anomalies injected into copies of it (`models/inject.py`). The detectors run unchanged:
 the batch gap rule (`find_gaps`, with the same feed-outage guard and shutdown-spot labels) and the off-route rule
-(`flag_offroute`, against the lanes learned from the training days). An isolation forest per detector, fitted on
+(`flag_offroute`, against the lanes learned from the training days). Like the lanes, the shutdown spots used here
+are learned from the training days only (`training_spots`); the served spots file, learned from every day for the
+live feed, is not used. An isolation forest per detector, fitted on
 training days and given the rule's alert budget, is scored on the same injections (`models/isoforest.py`).
 Results go to data/eval/ only.
 """
@@ -13,7 +15,9 @@ import pandas as pd
 import pyarrow.dataset as ds
 from pyspark.sql import functions as F
 
-from models.gaps import REPORT_COLUMNS, coverage_ends, feed_down_minutes, find_gaps, label_known_spots
+from models.gaps import (
+    REPORT_COLUMNS, coverage_ends, feed_down_minutes, find_gaps, label_known_spots, shutdown_spots,
+)
 from models.inject import (
     delete_stretches, detection_table, gap_detections, pick_gap_anchors, pick_route_stretches, shift_sideways,
 )
@@ -40,6 +44,18 @@ def training_days(cfg: dict, rng: np.random.Generator) -> list[str]:
     return sorted(rng.choice(before, size=n, replace=False).tolist())
 
 
+def training_spots(cfg: dict) -> pd.DataFrame:
+    """Shutdown spots (`models.gaps.shutdown_spots`) learned only from the gaps in `paths.gaps` (`make gaps`) that
+    started and ended before `split.test_start`: the last training block can run straight into the first test
+    block, and a gap resumed on a test day would carry that day into the spots."""
+    test_start = pd.Timestamp(cfg["split"]["test_start"])
+    gaps = ds.dataset(cfg["paths"]["gaps"], format="parquet", partitioning="hive").to_table(
+        filter=ds.field("date") < str(cfg["split"]["test_start"]),
+        columns=["mmsi", "lat", "lon", "gap_s", "moved_km", "resumed_ts"],
+    ).to_pandas()
+    return shutdown_spots(gaps[gaps["resumed_ts"] < test_start], cfg["signal_gap"])
+
+
 def evaluate_gaps(cfg: dict, rng: np.random.Generator) -> tuple[pd.DataFrame, dict]:
     g, e = cfg["signal_gap"], cfg["evaluation"]
     f = e["isolation_forest"]
@@ -49,8 +65,9 @@ def evaluate_gaps(cfg: dict, rng: np.random.Generator) -> tuple[pd.DataFrame, di
     days = sorted(set(reports["ts"].dt.date))
     ends = coverage_ends(days)
     down = feed_down_minutes(reports.groupby(reports["ts"].dt.floor("min")).size(), days, g["outage_fraction"])
-    spots = pd.read_parquet(cfg["paths"]["shutdown_spots"])
-    print(f"signal gaps: {len(reports):,} reports on {len(days)} test days")
+    spots = training_spots(cfg)
+    print(f"signal gaps: {len(reports):,} reports on {len(days)} test days; {len(spots)} shutdown spots learned from "
+          f"the training days' gaps")
 
     # Alerts on the unmodified traffic: no ground truth, so some are real silences; an upper bound on false alerts.
     natural = label_known_spots(
