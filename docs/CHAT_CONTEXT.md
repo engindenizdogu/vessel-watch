@@ -65,7 +65,7 @@ A box around New York Harbor and its approaches: latitude 40.40° to 40.95° N, 
 
 ## Anomaly detection results
 
-No labeled anomalies exist, so the rules are evaluated on anomalies injected into in-memory copies of the test days (never into training or serving data), plus the alert rate on unmodified traffic.
+No labeled anomalies exist, so the rules are evaluated on anomalies injected into in-memory copies of the test days (never into training or serving data; gaps by deleting a stretch of a vessel's reports, off-route by shifting a stretch of its track sideways), plus the alert rate on unmodified traffic.
 
 - **Signal gaps:** detected for moving vessels in 91% of 10-minute silences and 97 to 100% from 20 minutes; stopped vessels 0% under 30 minutes (by design) and 91 to 97% from 30 minutes. The misses are mostly the rule's own exclusions (near the box edge, across a feed outage, irregular reporters). About 40% of the detected gaps start at a shutdown spot, which the dashboard hides by default: counting only the gaps outside them, 57% of silences of 30 minutes or more are detected and shown. On unmodified test traffic: 9.0 gaps outside shutdown spots per 100 vessel-days (about 34 a day), an upper bound on false alerts since some silences are real. For this test the shutdown spots are learned from the training days only (271 spots), so no test day helps decide which gaps are routine.
 - **Off-route:** a 10-minute stretch of a ship's track shifted sideways is caught 0% of the time up to 500 m, 36% at 1 km, and 78% at 2 km; the cells with their neighbors tolerate about a kilometer of detour, which buys a low alert rate: 45 alerts in the 94 test days (0.48 a day). Lanes: 3,792 cells learned from the training days.
