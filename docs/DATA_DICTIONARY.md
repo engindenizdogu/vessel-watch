@@ -1,6 +1,10 @@
 # Data Dictionary
 
-Both sources are cleaned into one shared schema (Table 1), which is what the dashboard shows. Tables 2 and 3 list the raw fields it is built from, Table 4 describes the signal gaps found in the historical data, Table 5 the shutdown spots learned from them, Tables 6 and 7 the vessels crossing the harbor's entrance gates, Tables 8 and 9 the ship lanes and the off-route reports flagged against them, Table 10 how long ships stay in port, and Table 11 the tide predictions the forecast uses.
+Both sources are cleaned into one shared schema (Table 1), which is what the dashboard shows. Each table ends with a few example rows taken from the real outputs; times are in UTC.
+
+Tables 2 and 3 list the raw fields it is built from, Table 4 describes the signal gaps found in the historical data, Table 5 the shutdown spots learned from them, Tables 6 and 7 the vessels crossing the harbor's entrance gates, Tables 8 and 9 the ship lanes and the off-route reports flagged against them, Table 10 how long ships stay in port, and Table 11 the tide predictions the forecast uses.
+
+**Follow one ship:** the container ship MSC JERSEY, arriving on 2024-08-20, appears in several examples: its reports (Table 1), its gate crossings (Table 6), the hourly count it adds to (Table 7), and its port stay (Table 10).
 
 ## Sources
 
@@ -26,6 +30,14 @@ One row per position report inside the harbor box (latitude 40.40 to 40.95, long
 | `status`      | integer   | Navigational status code, e.g. 0 under way using engine, 1 at anchor, 5 moored. Empty for Class B transmitters, which do not send it.                                        | `Status`            | `NavigationalStatus`      |
 | `date`        | date      | UTC date of `ts`; the Parquet files are partitioned by it.                                                                                                                   |                     |                           |
 
+**Example:** MSC JERSEY heading into the harbor about a minute apart; it crosses the sea entrance gate between the first and second rows.
+
+| `ts` | `mmsi` | `name` | `lat` | `lon` | `sog` | `cog` | `heading` | `vessel_type` | `status` | `date` |
+| :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
+| 2024-08-20 05:45:49 | 255805956 | MSC JERSEY | 40.5093 | -73.9681 | 12.9 | 297.0 | 297 | 70 | 0 | 2024-08-20 |
+| 2024-08-20 05:46:58 | 255805956 | MSC JERSEY | 40.5112 | -73.9730 | 12.8 | 297.5 | 297 | 70 | 0 | 2024-08-20 |
+| 2024-08-20 05:48:07 | 255805956 | MSC JERSEY | 40.5131 | -73.9779 | 13.0 | 296.6 | 297 | 70 | 0 | 2024-08-20 |
+
 ## Table 2. Historical AIS data (NOAA MarineCadastre, 2023 and 2024 daily files)
 
 One CSV per day covering all US waters, one row per vessel position report. The archive keeps about one report per vessel per minute. Example: 2024-07-01 has 8,999,649 rows from 22,651 vessels. The 2023 files have the same columns. The archive has feed outages, minutes when almost no reports were recorded: 8,197 of the 600,480 minutes in the 417 sampled days (1.4%), the longest almost 11 hours (from 2024-09-28 01:02 UTC), and a short one just after 06:00 UTC on 166 of the days.
@@ -49,6 +61,14 @@ One CSV per day covering all US waters, one row per vessel position report. The 
 | `Draft`            | decimal   | Draft (depth below the waterline), in metres. Mostly empty for Class B.                                                                               |
 | `Cargo`            | integer   | Cargo type code from the vessel's static data. Mostly empty for Class B.                                                                              |
 | `TransceiverClass` | text      | AIS equipment class: `A` (large commercial vessels, required by law) or `B` (smaller vessels, fewer fields, less frequent reports).                   |
+
+**Example:** rows from `AIS_2024_07_01.csv` for the container ship CMA CGM SURABAYA entering the harbor. The static fields (IMO number to transceiver class) repeat on every row.
+
+| `MMSI` | `BaseDateTime` | `LAT` | `LON` | `SOG` | `COG` | `Heading` | `VesselName` | `IMO` | `CallSign` | `VesselType` | `Status` | `Length` | `Width` | `Draft` | `Cargo` | `TransceiverClass` |
+| :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
+| 256170000 | 2024-07-01T07:29:43 | 40.5073 | -73.9613 | 13.8 | 294.9 | 298 | CMA CGM SURABAYA | IMO9412830 | 9HA5723 | 70 | 0 | 172 | 27 | 7.5 | 70 | A |
+| 256170000 | 2024-07-01T07:30:54 | 40.5092 | -73.9668 | 13.8 | 294.8 | 297 | CMA CGM SURABAYA | IMO9412830 | 9HA5723 | 70 | 0 | 172 | 27 | 7.5 | 70 | A |
+| 256170000 | 2024-07-01T07:32:03 | 40.5110 | -73.9720 | 13.7 | 295.3 | 297 | CMA CGM SURABAYA | IMO9412830 | 9HA5723 | 70 | 0 | 172 | 27 | 7.5 | 70 | A |
 
 ## Table 3. Live AIS feed (AISStream.io WebSocket)
 
@@ -77,6 +97,14 @@ Each message is a JSON object with a `MessageType`, a `MetaData` block, and a `M
 
 Other fields in the messages (`RepeatIndicator`, `Raim`, `CommunicationState`, `Spare`, and similar) are radio-protocol details and are not used.
 
+**Example:** three messages from the live feed on 2026-11-19 (a Class A position, a Class B position, and Class A static data), flattened to the fields above (time shortened to milliseconds, empty where the message type has no such field). Static data messages carry no speed or course; the producer joins their vessel type to that vessel's later position reports.
+
+| `MessageType` | `MetaData.MMSI` | `MetaData.time_utc` | `MetaData.ShipName` | `MetaData.latitude` | `MetaData.longitude` | `Sog` | `Cog` | `TrueHeading` | `NavigationalStatus` | `Type` |
+| :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
+| PositionReport | 366744020 | 2026-11-19 22:17:18.959 | MARY ALICE | 40.65412 | -74.14643 | 5.8 | 33.3 | 29 | 12 |  |
+| StandardClassBPositionReport | 338367869 | 2026-11-19 22:17:20.160 | FISH & CHIPS | 40.69544 | -74.00064 | 0.2 | 360 | 511 |  |  |
+| ShipStaticData | 257370000 | 2026-11-19 22:17:50.933 | BOW HERCULES | 40.48119 | -73.67085 |  |  |  |  | 89 |
+
 ## Table 4. Signal gaps (`make gaps`, stored in `data/gaps/`)
 
 One row per gap: a Class A vessel that was reporting regularly went silent longer than its threshold (see the signal-gap definition in the project plan). Built from the cleaned historical data (Table 1). No gap is raised if a feed outage (a minute with under 25% of the day's median reports, or none) starts before the threshold passes.
@@ -95,6 +123,14 @@ One row per gap: a Class A vessel that was reporting regularly went silent longe
 | `known_spot`  | boolean   | True if the gap started in a shutdown spot (Table 5), where going silent is routine.                              |
 | `date`        | date      | UTC date of `last_ts`; the Parquet files are partitioned by it.                                                   |
 
+**Example:** a moving vessel (10-minute minimum), a stopped one (30 minutes) that went silent at a shutdown spot (Table 5), and one never seen again before its block of days ended.
+
+| `mmsi` | `name` | `vessel_type` | `status` | `state` | `last_ts` | `lat` | `lon` | `sog` | `threshold_s` | `alert_ts` | `resumed_ts` | `gap_s` | `moved_km` | `known_spot` | `date` |
+| :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
+| 366999444 | MORITZ | 60 | 0 | moving | 2024-08-20 18:36:13 | 40.6751 | -74.0600 | 5.2 | 600 | 2024-08-20 18:46:13 | 2024-08-21 10:43:21 | 58028 | 1.37 | false | 2024-08-20 |
+| 303197000 | NRC GUARDIAN | 54 | 0 | stopped | 2024-08-20 16:23:48 | 40.6465 | -74.1194 | 0.0 | 1800 | 2024-08-20 16:53:48 | 2024-08-22 09:59:11 | 149723 | 0.00 | true | 2024-08-20 |
+| 369990251 | CG29251 | 51 | 15 | stopped | 2024-08-19 15:37:26 | 40.8128 | -73.7654 | 0.0 | 1800 | 2024-08-19 16:07:26 |  |  |  | true | 2024-08-19 |
+
 The streaming job finds the same gaps as they happen and writes them as events to `data/serving/gap_events/` (replay: `data/serving/replay/gap_events/`), with the columns above except `known_spot`. A vessel that stays silent gets a row with an empty `resumed_ts` when its alert time passes, and a second row with `resumed_ts` filled when it reports again; the latest row per `mmsi` and `last_ts` is current. The feed-outage rule and the shutdown-spot label are applied when the events are read, from the reports per minute the stream writes to `minute_counts/` next to them (`minute`, the minute's start in UTC; `reports`; minutes without reports are absent).
 
 ## Table 5. Shutdown spots (`make gaps`, stored in `data/models/shutdown_spots.parquet`)
@@ -108,6 +144,14 @@ One row per grid cell (0.002° on a side, about 220 m north-south by 170 m east-
 | `silences`         | integer | Number of such gaps.                                               |
 | `median_silence_h` | decimal | Median length of those gaps, in hours.                             |
 
+**Example:** the three spots with the most vessels, neighbouring cells by the Brooklyn Navy Yard.
+
+| `lat` | `lon` | `vessels` | `silences` | `median_silence_h` |
+| :-- | :-- | :-- | :-- | :-- |
+| 40.702 | -73.974 | 42 | 346 | 8.0 |
+| 40.704 | -73.976 | 39 | 9199 | 7.5 |
+| 40.702 | -73.976 | 38 | 1108 | 9.5 |
+
 ## Table 6. Gate crossings (`make gates`, stored in `data/crossings/`)
 
 One row per crossing: two consecutive reports of a vessel, at most 30 minutes apart, whose straight track crosses a gate, a line across a harbor entrance drawn on the dashboard maps (`gates` in `config.yaml`). Built from the cleaned historical data (Table 1).
@@ -119,6 +163,14 @@ One row per crossing: two consecutive reports of a vessel, at most 30 minutes ap
 | `direction`                                 | text      | `in` (toward the harbor) or `out`.                                          |
 | `ts`                                        | timestamp | Time of the report just after the crossing (UTC).                           |
 | `date`                                      | date      | UTC date of `ts`; the Parquet files are partitioned by it.                  |
+
+**Example:** MSC JERSEY's two inbound crossings (first the sea entrance, then the Narrows 37 minutes later), and a pilot boat leaving through the sea entrance that afternoon.
+
+| `mmsi` | `name` | `vessel_type` | `gate` | `direction` | `ts` | `lat` | `lon` | `date` |
+| :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
+| 255805956 | MSC JERSEY | 70 | sea_entrance | in | 2024-08-20 05:46:58 | 40.5112 | -73.9730 | 2024-08-20 |
+| 255805956 | MSC JERSEY | 70 | narrows | in | 2024-08-20 06:23:33 | 40.6078 | -74.0447 | 2024-08-20 |
+| 367448070 | PILOT YANKEE | 50 | sea_entrance | out | 2024-08-20 13:06:22 | 40.5238 | -73.9579 | 2024-08-20 |
 
 ## Table 7. Crossings per hour (`make gates`, stored in `data/crossings_hourly.parquet`)
 
@@ -133,6 +185,14 @@ The forecast target table: one row per UTC hour, gate, direction, and vessel gro
 | `crossings` | integer   | Crossings in that hour.                                                                                           |
 | `outage_minutes` | integer | Minutes in that hour when the whole feed was down (under 25% of the day's median reports per minute, or none; the signal-gap outage rule). The forecast treats an hour with 10 or more as missing. |
 
+**Example:** the forecast target's rows for the morning MSC JERSEY arrived (its crossing is the one cargo crossing at 05:00), with no tankers in that hour, and an hour with a 25-minute feed outage on another day.
+
+| `hour` | `gate` | `direction` | `group` | `crossings` | `outage_minutes` |
+| :-- | :-- | :-- | :-- | :-- | :-- |
+| 2024-08-20 05:00:00 | sea_entrance | in | cargo | 1 | 0 |
+| 2024-08-20 05:00:00 | sea_entrance | in | tanker | 0 | 0 |
+| 2023-01-10 12:00:00 | sea_entrance | in | tanker | 1 | 25 |
+
 `make gates SOURCE=live` writes the same table from the live history to `data/live/crossings_hourly.parquet` (and its crossings to `data/live/crossings/`), with only the hours complete by the newest report. `make score-live` scores the forecast on it; training never reads it.
 
 ## Table 8. Ship lanes (`make offroute`, stored in `data/models/ship_lanes.parquet`)
@@ -144,10 +204,25 @@ One row per grid cell (0.005° on a side, about 560 m north-south by 420 m east-
 | `cy`, `cx` | integer | The cell: latitude and longitude divided by 0.005, rounded down.                               |
 | `ships` | integer | The most distinct cargo ships and tankers under way in the cell or any of its 8 neighbours.       |
 
+**Example:** three cells. The busiest here, `cy` 8124 and `cx` -14811 (latitude 40.62, longitude -74.055), is just north of the Narrows; cells with 1 ship are at the edge of the lanes.
+
+| `cy` | `cx` | `ships` |
+| :-- | :-- | :-- |
+| 8124 | -14811 | 1701 |
+| 8088 | -14770 | 564 |
+| 8183 | -14740 | 1 |
+
 ## Table 9. Off-route reports (`make offroute`, stored in `data/offroute/`)
 
 One row per position report of a cargo ship or tanker under way (2 knots or more) in a cell with no ships in Table 8: the columns of Table 1 plus `lane_ships` (0). The batch job flags the test days (2024-08-19 on); the streaming job writes the same rows for the live feed to `data/serving/offroute/` (replay: `data/serving/replay/offroute/`). Flagged reports of one ship at most 30 minutes apart are one alert.
 
+**Example:** the first flagged report of three ships in the test days. `lane_ships` is always 0, and `status` and `heading` are empty when the ship did not send them.
+
+| `ts` | `mmsi` | `name` | `lat` | `lon` | `sog` | `cog` | `heading` | `vessel_type` | `status` | `lane_ships` | `date` |
+| :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
+| 2024-09-20 12:54:48 | 366215000 | CAPE SAN BLAS | 40.8767 | -73.7003 | 6.7 | 301.7 | 309 | 70 |  | 0 | 2024-09-20 |
+| 2024-10-01 10:21:32 | 368028980 | DANIELLE MILLER | 40.9151 | -73.7107 | 8.9 | 241.1 | 246 | 70 | 0 | 0 | 2024-10-01 |
+| 2024-10-09 02:52:05 | 367766210 | ICARUS | 40.5238 | -74.1358 | 3.2 | 0.5 |  | 70 | 3 | 0 | 2024-10-09 |
 
 ## Table 10. Port stays (`make stays`, stored in `data/port_stays.parquet`)
 
@@ -164,6 +239,14 @@ One row per arrival of a cargo ship or tanker at the sea entrance gate (an inbou
 | `hours`       | decimal   | The stay in hours, or, if `left` is false, the hours seen in port until the data ended.          |
 | `left`        | boolean   | True if the ship was seen leaving.                                                               |
 
+**Example:** MSC JERSEY stayed 26 hours. The last row is cut off: SUNNY LIGER was still in port when its block of days ended, so its 119 hours are a lower bound.
+
+| `mmsi` | `name` | `vessel_type` | `group` | `in_ts` | `out_ts` | `hours` | `left` |
+| :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
+| 255805956 | MSC JERSEY | 70 | cargo | 2024-08-20 05:46:58 | 2024-08-21 07:48:33 | 26.0 | true |
+| 636018728 | FPMC 36 | 80 | tanker | 2024-08-20 22:46:55 | 2024-08-22 10:58:00 | 36.2 | true |
+| 538009607 | SUNNY LIGER | 89 | tanker | 2024-08-28 00:41:58 |  | 119.3 | false |
+
 ## Table 11. Tide predictions (`make tides`, stored in `data/tides/`)
 
 NOAA's astronomical tide predictions for Sandy Hook, NJ (station 8531680), at the sea entrance gate, for the years in `tides.years` in `config.yaml`. They are published years ahead, so the day-ahead forecast may use them without leakage (`forecast.tides`). `hourly.parquet` holds one row per hour; `high_low.parquet` one row per high or low water. From them, each forecast bin gets the mean predicted level over the bin and the sine and cosine of where its middle falls in the cycle since the previous high water.
@@ -173,3 +256,19 @@ NOAA's astronomical tide predictions for Sandy Hook, NJ (station 8531680), at th
 | `ts`       | timestamp | Time of the prediction (UTC): the hour, or the high or low water.              |
 | `height_m` | decimal   | Predicted water level in meters above mean lower low water (MLLW).             |
 | `type`     | text      | `high_low.parquet` only: `H` for high water, `L` for low water.                |
+
+**Example:** 2024-08-20. `hourly.parquet` around the 06:56 low water:
+
+| `ts` | `height_m` |
+| :-- | :-- |
+| 2024-08-20 06:00:00 | -0.027 |
+| 2024-08-20 07:00:00 | -0.136 |
+| 2024-08-20 08:00:00 | 0.024 |
+
+`high_low.parquet`, the day's first three high and low waters:
+
+| `type` | `ts` | `height_m` |
+| :-- | :-- | :-- |
+| H | 2024-08-20 00:21:00 | 1.896 |
+| L | 2024-08-20 06:56:00 | -0.137 |
+| H | 2024-08-20 12:50:00 | 1.674 |

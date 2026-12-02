@@ -7,7 +7,7 @@ import streamlit as st
 from streamlit.delta_generator import DeltaGenerator
 
 from app.alerts import alert_rings, duration, gap_alerts, offroute_alerts
-from app.charts import for_display, forecast_chart, gate_overlay, spots_switch, tag, vessel_map
+from app.charts import for_display, forecast_chart, gate_overlay, how_to_read, spots_switch, tag, vessel_map
 from app.focus import (
     follow_panel, follow_track, followed, map_key, scroll_to_map, selectable_table, take_click,
 )
@@ -26,7 +26,6 @@ SPOTS = load_shutdown_spots(cfg["paths"]["shutdown_spots"])
 RATES = gate_rates(cfg["paths"]["crossings_hourly"], cfg["gates"]["target"]["groups"])
 GATES = gate_overlay(cfg["gates"]["lines"], RATES, cfg["gates"]["target"]["gate"])
 
-st.title("Live Vessel Traffic")
 t = cfg["gates"]["target"]
 target = RATES[(RATES["gate"] == t["gate"]) & (RATES["direction"] == t["direction"])]["ships"] if not RATES.empty else []
 PER_DAY = f" (about {target.iloc[0]:.0f} cargo ships and tankers a day)" if len(target) else ""
@@ -47,13 +46,18 @@ def map_notes(feed: str) -> None:
 
 
 def controls() -> tuple[str, bool, DeltaGenerator, DeltaGenerator]:
-    """The Feed and shutdown spot switches, with two slots for the counts beside them."""
-    c1, c2, c3, c4 = st.columns([1.3, 1, 1, 1.3], vertical_alignment="center")
-    feed = c1.radio(
-        "Feed", ["Live", "Replay"], horizontal=True, key="feed",
-        help="Replay sends NOAA history through the same Kafka topic and Spark job at an accelerated speed "
-        "(`make stream RUN=replay`, then `make replay`); the map's clock is then the latest replayed report.",
-    )
+    """The Feed switch (only where a replay has written data, so never on the public server, which runs the live
+    feed only) and the shutdown spot switch, with two slots for the counts beside them."""
+    if latest_report_time(REPLAY) is None:
+        c2, c3, c4 = st.columns([1, 1, 1.3], vertical_alignment="center")
+        feed = "Live"
+    else:
+        c1, c2, c3, c4 = st.columns([1.3, 1, 1, 1.3], vertical_alignment="center")
+        feed = c1.radio(
+            "Feed", ["Live", "Replay"], horizontal=True, key="feed",
+            help="Replay sends NOAA history through the same Kafka topic and Spark job at an accelerated speed "
+            "(`make stream RUN=replay`, then `make replay`); the map's clock is then the latest replayed report.",
+        )
     with c2:
         show = spots_switch("live_map_spots")
     return feed, show, c3, c4
@@ -110,17 +114,17 @@ def forecast_section(feed: str, as_of: datetime) -> None:
     held = f"{range_coverage(tested['actual'], tested['model'], level)['inside']:.0%}" if tested is not None else "n/a"
     source = (f"live gate crossings, {known} of the last 8 days available" if feed == "Live"
               else "NOAA gate counts (the model was trained on these days too, so not a test)")
-    st.caption(
-        f"""
+    st.caption(f"{tag('forecast', 'Forecast', '━')}, {tag('range', 'likely range', '▮')}, and "
+               f"{tag('actual', 'actual', '●')} cargo ships and tankers entering at the sea entrance, per {b}-hour bin. "
+               "Left of \"now\", what was forecast a day earlier.", unsafe_allow_html=True)
+    how_to_read(f"""
 - {tag("forecast", "Forecast", "━")}: expected cargo ships and tankers entering at the sea entrance, per {b}-hour bin,
   made a day ahead. Left of "now", it shows what was forecast a day earlier.
 - {tag("range", "Likely range", "▮")}: the counts a Poisson forecast gives at least {level:.0%} probability. Counts
   are whole and small, so it holds more: {held} of actual counts on the test days.
 - {tag("actual", "Actual", "●")}: ships that came in (bins with a feed outage are left out).
 - Data: {source}. Model: {saved['file']} (details on the Models page).
-""",
-        unsafe_allow_html=True,
-    )
+""")
 
 
 def group_names(vessel_type: pd.Series) -> pd.Series:
@@ -158,16 +162,9 @@ def offroute_table(offroute: pd.DataFrame) -> pd.DataFrame:
 def alert_header() -> bool:
     """The alert section's title, the rules in short, and the shutdown-spot switch; returns the switch."""
     st.subheader(f"Alerts in the last {dash['alert_hours']} hours")
-    g = cfg["signal_gap"]
-    st.markdown(
-        f"""
-- {tag("alert", "Signal gap")}: a vessel that was reporting regularly went silent much longer than usual
-  ({g['min_moving_seconds'] // 60} min or more moving, {g['min_stopped_seconds'] // 60} min or more stopped).
-- {tag("alert", "Off-route")}: a cargo ship or tanker under way outside the usual shipping lanes.
-- Rules in the Data Dictionary (Tables 4 and 9); detection rates on the Models page.
-""",
-        unsafe_allow_html=True,
-    )
+    st.caption(f"{tag('alert', 'Signal gaps')}: vessels that went silent. {tag('alert', 'Off-route')}: cargo ships and "
+               "tankers outside the usual lanes. Red rings on the map mark the ones still active.",
+               unsafe_allow_html=True)
     return st.toggle("Show gaps at routine shutdown spots", value=False,
                      help="Berths where vessels routinely switch AIS off (gray rings on the map)")
 
@@ -196,12 +193,19 @@ def alert_feed(gaps: pd.DataFrame, offroute: pd.DataFrame, show_spots: bool, hid
             st.caption("Newest first; click a row to follow the ship on the map. Reports of one ship at most "
                        f"{cfg['offroute']['episode_gap_minutes']} minutes apart are one alert.")
             selectable_table("live", "offroute", offroute_table(offroute), offroute["mmsi"])
+    g = cfg["signal_gap"]
+    how_to_read(f"""
+- {tag("alert", "Signal gap")}: a vessel that was reporting regularly went silent much longer than usual
+  ({g['min_moving_seconds'] // 60} min or more moving, {g['min_stopped_seconds'] // 60} min or more stopped).
+- {tag("alert", "Off-route")}: a cargo ship or tanker under way outside the usual shipping lanes.
+- Rules in the Data Dictionary (Tables 4 and 9); detection rates on the Models page.
+""")
 
 
 @st.fragment(run_every=dash["refresh_seconds"])
 def live_page() -> None:
-    """Switches and counts, the map, then the forecast, alerts, and the vessel table, in one column. All in one
-    fragment, so the whole page refreshes together."""
+    """Switches and counts, the map with its vessel table, then the alerts and the forecast, in one column. All in
+    one fragment, so the whole page refreshes together."""
     take_click("live", ["vessels", "gaps", "offroute"])
     feed, map_spots, count1, count2 = controls()
     follow_box = st.container()
@@ -214,7 +218,12 @@ def live_page() -> None:
         glob, as_of, hint = parquet_glob(REPLAY), latest_report_time(REPLAY), "`make stream RUN=replay` and `make replay`"
     df = positions_at(glob, minutes, as_of) if as_of else pd.DataFrame()
     if df.empty:
-        st.info(f"No position reports in the last {minutes} minutes. Are {hint} running?")
+        if feed == "Live":
+            st.info(f"No vessel reports in the last {minutes} minutes: the live feed may be briefly down. The page "
+                    f"refreshes every {dash['refresh_seconds']} s.")
+        else:
+            st.info("No replayed reports in this view yet.")
+        st.caption(f"Running the pipeline yourself? This needs {hint}.")
         vessel_map(df, cfg["harbor_bbox"], SPOTS if map_spots else None, GATES, height=dash["map_height_px"],
                    moving_knots=cfg["signal_gap"]["moving_knots"])
         map_notes(feed)
@@ -224,7 +233,7 @@ def live_page() -> None:
     count2.metric("Latest report", latest.strftime("%H:%M:%S %Z" if feed == "Live" else "%b %d, %H:%M %Z"))
 
     # Sections below the map, in page order; the alert switch is read before the map draws its rings.
-    map_box, forecast_box, alert_box, table_box = st.container(), st.container(), st.container(), st.container()
+    map_box, alert_box, forecast_box = st.container(), st.container(), st.container()
     with alert_box:
         show_spots = alert_header()
     gaps, offroute = load_alerts(feed, as_of)
@@ -245,15 +254,14 @@ def live_page() -> None:
                    moving_knots=cfg["signal_gap"]["moving_knots"], key=map_key("live"))
         map_notes(feed)
         scroll_to_map("live")
-    with forecast_box:
-        forecast_section(feed, as_of)
+        with st.expander("Vessels on the map", key="live_vessels"):
+            st.caption(f"{len(shown)} vessels, latest report first; click a row to follow the vessel on the map.")
+            newest = shown.sort_values("ts", ascending=False)
+            selectable_table("live", "vessels", newest, newest["mmsi"])
     with alert_box:
         alert_feed(gaps, offroute, show_spots, hidden_spot_gaps)
-    with table_box:
-        st.subheader("Vessels on the map")
-        st.caption("Latest report first; click a row to follow the vessel on the map.")
-        newest = shown.sort_values("ts", ascending=False)
-        selectable_table("live", "vessels", newest, newest["mmsi"])
+    with forecast_box:
+        forecast_section(feed, as_of)
 
 
 live_page()

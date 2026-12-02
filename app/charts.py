@@ -121,7 +121,7 @@ def card_row(cards: list[tuple[str, str]]) -> None:
 
 def spots_switch(key: str) -> bool:
     """The map's switch for the shutdown spot rings (off by default); shared so both pages word it the same."""
-    return st.toggle("Shutdown spots", value=False, key=key,
+    return st.toggle("Spots on map", value=False, key=key,
                      help="Gray rings on the map: berths where vessels routinely switch AIS off. Only shows or hides "
                      "them on the map; alerts are labeled with them either way.")
 

@@ -7,7 +7,9 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from app.charts import for_display, gate_overlay, hourly_chart, spots_switch, stay_chart, tag, vessel_map
+from app.charts import (
+    for_display, gate_overlay, hourly_chart, how_to_read, spots_switch, stay_chart, tag, takeaway, vessel_map,
+)
 from app.focus import (
     follow_panel, follow_track, followed, map_key, scroll_to_map, selectable_table, take_click,
 )
@@ -28,7 +30,6 @@ GATES = gate_overlay(
     cfg["gates"]["target"]["gate"],
 )
 
-st.title("History")
 days = available_days(cfg["paths"]["clean"])
 if not days:
     st.info("No cleaned NOAA days yet. Run `make history`.")
@@ -72,7 +73,10 @@ def history_page() -> None:
     minutes = dash["recent_minutes"]
     df = positions_at(local_to_utc(day, t, TZ))
     m1.metric(f"Vessels (last {minutes} min)", len(df))
-    m2.metric("Time", f"{day:%b %d} {t:%H:%M}")
+    latest = df["ts"].max().tz_localize("UTC").tz_convert(TZ) if not df.empty else None
+    m2.metric("Latest report", f"{latest:%H:%M:%S %Z}" if latest is not None else "n/a",
+              help="The newest report up to the chosen time; near the end of a day it can lag if the next day's NOAA "
+              "file is not in the sample")
     if df.empty:
         st.info(f"No reports in the {minutes} minutes before {t:%H:%M}. NOAA files are UTC days, so late evening "
                 "in New York needs the next day's file, which may not be in the sample.")
@@ -84,29 +88,29 @@ def history_page() -> None:
     vessel_map(shown, cfg["harbor_bbox"], SPOTS if map_spots else None, GATES, height=dash["map_height_px"],
                track=track, moving_knots=cfg["signal_gap"]["moving_knots"], key=map_key("history"))
     scroll_to_map("history")
+    if not df.empty:
+        with st.expander("Vessels on the map", key="history_vessels"):
+            st.caption(f"{len(df)} vessels, latest report first; click a row to follow the vessel on the map.")
+            newest = shown.sort_values("ts", ascending=False)
+            selectable_table("history", "vessels", newest, newest["mmsi"])
 
     hourly = hourly_vessels(day)
     local = hourly["hour"].dt.tz_localize("UTC").dt.tz_convert(TZ)
     hourly = hourly.assign(hour=local.dt.strftime("%H"), period=local.dt.strftime("%H:00-%H:59"))
-    st.subheader("Vessels per Hour")
+    st.subheader("Vessels per hour")
     st.altair_chart(hourly_chart(hourly, f"{t:%H}"), width="stretch")
-
-    if not df.empty:
-        with st.expander("Vessels on the map", expanded=True):
-            st.caption("Click a vessel to follow it on the map.")
-            newest = shown.sort_values("ts", ascending=False)
-            selectable_table("history", "vessels", newest, newest["mmsi"])
+    st.caption("Different vessels reporting in each hour of the chosen day (New York time); the darker bar is the hour "
+               "on the map.")
 
 
 st.markdown(
-    f"""
-- Where every {tag("vessel", "vessel")} was at a chosen time on a day from
-  [NOAA's AIS archive](https://hub.marinecadastre.gov/pages/vesseltraffic) (2023 and July to December 2024).
-- Pick a day and a time, or press **Play** to step through the day. Times are New York time.
-- Cleaned with the same Spark code as the live feed.
-""",
+    f"Where every {tag('vessel', 'vessel')} was at a chosen time on a day from "
+    "[NOAA's AIS archive](https://hub.marinecadastre.gov/pages/vesseltraffic) (2023 and July to December 2024), "
+    "cleaned with the same code as the live feed. Pick a day and a time, or press **Play** to step through the day; "
+    "times are New York time.",
     unsafe_allow_html=True,
 )
+st.subheader("The harbor on a past day")
 history_page()
 
 
@@ -133,12 +137,17 @@ def stay_curves() -> tuple[pd.DataFrame, dict[str, float], int, int] | None:
 
 
 def stays_section() -> None:
-    st.subheader("Port Stays")
+    st.subheader(f"Port stays (all {len(days)} days)")
     data = stay_curves()
     if data is None:
         st.info("Run `make stays` (after `make gates`) to see how long ships stay in port.")
         return
     curves, medians, arrivals, cut_off = data
+    (first, first_median), *rest = medians.items()
+    text = ", ".join([f"half of {first.lower()} leave within {first_median:.0f} hours of arriving",
+                      *(f"half of {name.lower()} within {median:.0f} hours" for name, median in rest)])
+    takeaway(f"{text[0].upper() + text[1:]}; {cut_off / arrivals:.0%} were still in port when their block of days "
+             "ended, counted as \"stayed at least this long\".")
     columns = st.columns(len(medians) + 1)
     for column, (name, median) in zip(columns, medians.items()):
         column.metric(f"Median stay, {name.lower()}", f"{median:.0f} h",
@@ -146,14 +155,14 @@ def stays_section() -> None:
     columns[-1].metric("Arrivals counted", f"{arrivals:,}",
                        help=f"{cut_off:,} of them were still in port when their block of days ended")
     st.altair_chart(stay_chart(curves), width="stretch")
-    st.caption(f"""
+    how_to_read(f"""
 - A stay runs from a ship's inbound crossing of the {tag("gate", "sea entrance gate")} (the forecast's) to its next
   outbound one, for every cargo ship and tanker in the history.
 - The history comes in blocks of {cfg['history']['block_days']} days, so {cut_off:,} of the {arrivals:,} ships
   ({cut_off / arrivals:.0%}) were still in port when their block ended. Dropping them would make stays look short;
   the curves (Kaplan-Meier) count them as "stayed at least this long".
 - Few ships are followed for more than a week, so the curves stop at {dash['stay_days']} days.
-""", unsafe_allow_html=True)
+""")
 
 
 stays_section()
