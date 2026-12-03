@@ -204,7 +204,7 @@ def alert_feed(gaps: pd.DataFrame, offroute: pd.DataFrame, show_spots: bool, hid
 
 @st.fragment(run_every=dash["refresh_seconds"])
 def live_page() -> None:
-    """Switches and counts, the map with its vessel table, then the alerts and the forecast, in one column. All in
+    """Switches and counts, the map with its vessel table, then the forecast and the alerts, in one column. All in
     one fragment, so the whole page refreshes together."""
     take_click("live", ["vessels", "gaps", "offroute"])
     feed, map_spots, count1, count2 = controls()
@@ -233,7 +233,7 @@ def live_page() -> None:
     count2.metric("Latest report", latest.strftime("%H:%M:%S %Z" if feed == "Live" else "%b %d, %H:%M %Z"))
 
     # Sections below the map, in page order; the alert switch is read before the map draws its rings.
-    map_box, alert_box, forecast_box = st.container(), st.container(), st.container()
+    map_box, forecast_box, alert_box = st.container(), st.container(), st.container()
     with alert_box:
         show_spots = alert_header()
     gaps, offroute = load_alerts(feed, as_of)
@@ -258,10 +258,10 @@ def live_page() -> None:
             st.caption(f"{len(shown)} vessels, latest report first; click a row to follow the vessel on the map.")
             newest = shown.sort_values("ts", ascending=False)
             selectable_table("live", "vessels", newest, newest["mmsi"])
-    with alert_box:
-        alert_feed(gaps, offroute, show_spots, hidden_spot_gaps)
     with forecast_box:
         forecast_section(feed, as_of)
+    with alert_box:
+        alert_feed(gaps, offroute, show_spots, hidden_spot_gaps)
 
 
 live_page()
