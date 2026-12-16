@@ -1,15 +1,95 @@
-# vessel-watch
+# Vessel Watch: New York Harbor ship traffic analytics
 
-NY Harbor vessel traffic analytics for AAI 627: a Spark and Kafka pipeline over NOAA AIS data and a live AIS feed, with a day-ahead arrival forecast (per 1- and 3-hour bins), signal-gap and off-route alerts, and a Streamlit dashboard.
+Large ships broadcast their position, speed, course, and identity every few seconds over AIS (the Automatic Identification System). Vessel Watch is a big data pipeline and web dashboard built on those reports for New York Harbor. It cleans NOAA's AIS archive and a live AIS feed with Apache Spark, streams the live feed through Kafka, and answers three questions:
 
-- Plan, scope, and schedule: [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md)
+- **Where is every vessel now?** A live map of the harbor.
+- **How many cargo ships and tankers will arrive from the sea in the next 24 hours?** A day-ahead forecast.
+- **Which vessels went silent or left the shipping lanes?** An alert feed.
+
+I built it as my course project for AAI 627 Big Data Analytics for Engineering Design (Fall 2026).
+
+**Live demo:** https://vessel-watch.northcentralus.cloudapp.azure.com. It runs on a small Azure VM that may be switched off; the screenshots below show the site in December 2026.
+
+![The Live page: vessels in the harbor now, with alerts as red rings](docs/screenshots/live-map.png)
+
+## Highlights
+
+- **Scale:** 417 days of NOAA's AIS archive (about 400 GB of CSV) cleaned to 112 million reports from about 8,900 vessels. Spark cleans one day at a time on a laptop and deletes each raw file afterwards, so only about 1.4 GB is ever on disk; all 417 days took about five hours.
+- **One code path for batch and streaming:** the archive and the live Kafka stream go through the same Spark cleaning code. Replaying two archived weeks through Kafka and the streaming job reproduced 1,405 of the batch job's 1,407 signal gaps.
+- **Forecast:** a random forest with NOAA tide predictions as an input forecasts arrivals per 3-hour period with an average error of 0.96 ships, 3% below the time-of-day average. That is at the noise floor: arrivals are random, so even if the forecasts were exactly right on average, chance alone would leave an error of about 0.97. It beat the time-of-day average in 6 of 7 held-out test blocks, and also on weeks of the live feed it never trained on.
+- **Anomaly detection without labels:** nobody records real anomalies, so the detectors are explainable rules, tested by planting anomalies in held-out days. They caught 95% of silences of 30 minutes or more and 78% of 2 km detours from the lanes. An isolation forest given the same number of alerts caught 0-4%.
+- **Deployed:** Kafka, the live producer, Spark Structured Streaming, and the dashboard run as four self-restarting services on one 2-CPU, 4 GB Azure VM, behind HTTPS.
+
+## How it works
+
+![Data flow: the offline half on a laptop, the live half on the server](docs/screenshots/overview-dataflow.png)
+
+- **Offline, on a laptop:** Spark cleans NOAA's daily CSV files into Parquet partitioned by date. Batch jobs then find arrivals and signal gaps, learn the shipping lanes and the berths where vessels routinely switch AIS off, and train the forecast models with scikit-learn.
+- **Live, on the server:** a producer sends the [AISStream](https://aisstream.io/) feed into a Kafka topic keyed by vessel ID, so each vessel's reports stay in order. Spark Structured Streaming cleans each micro-batch with the same code as the batch job, keeps a state per vessel to detect signal gaps, and writes Parquet. The dashboard reads the Parquet through DuckDB.
+- **Replay:** a second producer sends archived days through the same topic and streaming job, faster than real time. It is the integration test and the demo fallback when the live feed is quiet.
+
+What the pipeline counts and flags:
+
+- **Arrival:** a vessel's track crosses a line drawn across the harbor's sea entrance (Sandy Hook to Rockaway Point) and ends on the harbor side. The forecast is for cargo ships and tankers, about 12 a day.
+- **Signal gap:** a vessel that was reporting regularly goes silent for longer than usual: at least 10 minutes when moving, 30 when stopped, or longer if it normally reports slowly.
+- **Off-route:** a cargo ship or tanker under way where no such ship sailed during the training period.
+
+## Screenshots
+
+**Live page:** the arrival forecast for the next 24 hours, with its likely range, and the alert feed. Clicking an alert follows that vessel on the map.
+
+![Arrival forecast on the Live page](docs/screenshots/live-forecast.png)
+
+![Alert feed on the Live page](docs/screenshots/live-alerts.png)
+
+**Models page, Arrival forecast tab:** the three models against the baselines on the held-out test days, and the forecast against actual arrivals. Below, each test block scored on its own after training on every day before it (rolling origin), and what the tide inputs add.
+
+![Model scores against the baselines](docs/screenshots/models-forecast.png)
+
+![Each test block scored separately (rolling origin), and what the tide inputs add](docs/screenshots/models-rolling.png)
+
+**Models page, Anomaly detectors tab:** detection rates on planted anomalies, and alert rates on normal traffic.
+
+![Anomaly detector results](docs/screenshots/models-anomaly.png)
+
+**History page:** the harbor at any time on an archived day, with a Play button to step through it, and how long cargo ships and tankers stay in port.
+
+![The History page](docs/screenshots/history.png)
+
+The site also has an Overview page that explains the project, a Data Dictionary page with every table and column, and a chat assistant (a free model on OpenRouter) that answers questions about the project.
+
+## Limitations
+
+- The forecast is only about 3% better than a time-of-day average per 3-hour period, and no better per day: arrival timing is mostly random. Doing better would need information about individual ships, such as their reported ETA or pilot bookings.
+- The history is a sample: 30 random two-week blocks, 417 of the 549 days the archive offers.
+- Detection rates come from planted anomalies, not real labeled incidents, and the signal-gap rule still raises about 34 alerts a day on normal traffic.
+- The live feed reports about 15% fewer arrivals than NOAA's archive, and it is unclear whether that is the traffic or the feed.
+
+## Built with
+
+| Part | Tools |
+| :-- | :-- |
+| Processing | Apache Spark 3.5 (PySpark), batch and Structured Streaming |
+| Messaging | Apache Kafka 4.3, one broker in Docker |
+| Storage and queries | Parquet partitioned by date, DuckDB |
+| Models | pandas, scikit-learn (gradient-boosted trees, Poisson regression, random forest; isolation forest for comparison) |
+| Dashboard | Streamlit, pydeck (map), Altair (charts) |
+| Hosting | One Azure VM; batch jobs and training run on a laptop |
+
+Code layout: `ingest/` (NOAA download, live and replay producers, tides), `pipeline/` (shared cleaning and features, batch and streaming jobs), `models/` (forecast, signal gaps, off-route, anomaly injection), `app/` (dashboard), `tests/`.
+
+## Documentation
+
+- Plan, scope, definitions, and schedule: [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md)
 - Data source links: [docs/SOURCES.md](docs/SOURCES.md)
 - Tables and columns: [docs/DATA_DICTIONARY.md](docs/DATA_DICTIONARY.md)
 - Demo server setup and upkeep: [docs/DEPLOY.md](docs/DEPLOY.md)
-- The site assistant's project briefing: [docs/CHAT_CONTEXT.md](docs/CHAT_CONTEXT.md)
+- The site assistant's project briefing, with every result: [docs/CHAT_CONTEXT.md](docs/CHAT_CONTEXT.md)
 - Data profile (generated): [docs/DATA_PROFILE.md](docs/DATA_PROFILE.md)
 
-## Prerequisites
+## Running it yourself
+
+### Prerequisites
 
 - [uv](https://docs.astral.sh/uv/) (installs Python 3.11 and the pinned dependencies)
 - Java 17 (for Spark), e.g. `brew install openjdk@17`
@@ -17,7 +97,7 @@ NY Harbor vessel traffic analytics for AAI 627: a Spark and Kafka pipeline over 
 - A free [AISStream](https://aisstream.io/) API key (for the live feed)
 - An [OpenRouter](https://openrouter.ai/) API key (optional, for the site's assistant, which uses a free model)
 
-## Setup
+### Setup
 
 ```
 cp .env.example .env      # then add your AISStream and OpenRouter API keys
@@ -25,7 +105,7 @@ make env                  # create .venv and data/ folders
 make test
 ```
 
-## Historical data
+### Historical data
 
 ```
 make history    # sample NOAA days, download, clean into data/clean/ (Parquet by date), delete the raw files
@@ -52,7 +132,7 @@ make download START=2024-07-01 END=2024-07-07   # download days into data/raw/ a
 make clean-data                                  # clean every CSV in data/raw/ into data/clean/
 ```
 
-## Live dashboard
+### Live dashboard
 
 Start the broker once, then run the other three in their own terminals and leave them running:
 
@@ -63,11 +143,18 @@ make stream        # Spark Structured Streaming: ais.raw to data/serving/ (posit
 make app           # Streamlit dashboard at http://localhost:8501
 ```
 
-The Live page (the one the site opens on) shows each vessel's latest position from the last 15 minutes and refreshes every 30 seconds. Below the map are an alert feed of signal gaps and off-route alerts from the last 24 hours (red rings on the map) and an arrival forecast for the next 24 hours, with its likely range, beside the last day's actual counts, from the newest `make train` model. Clicking a row in a table follows that vessel on the map with its recent track. The Models page has two tabs: Arrival forecast (test scores against the baselines, forecast against actual on the test days, the rolling-origin comparison across test blocks, permutation importance, scores on the live feed's last 7 days, and every saved version) and Anomaly detectors (results of `make evaluate`). A chat button at the bottom right of every page opens a project assistant (a free model on OpenRouter, answering only from `docs/CHAT_CONTEXT.md`); it needs `OPENROUTER_API_KEY` in `.env` (see `.env.example`). The Overview page explains the project: the data flow, the cleaning steps, and how the gates, forecast, and detectors work. The Data Dictionary page shows [docs/DATA_DICTIONARY.md](docs/DATA_DICTIONARY.md), one collapsible section per table, each with a few example rows. The History page shows the harbor at a chosen time on any day in `data/clean/`, with a Play button, a vessels-per-hour chart, and how long cargo ships and tankers stay in port (`make stays`); it needs only `make app`, not Kafka. Times are New York time. NOAA files are UTC days, so the last 4-5 hours of a day are empty unless the next day is also downloaded. The first `make stream` downloads the Spark Kafka connector, so it takes a minute to start. Stop each one with Ctrl+C, and the broker with `make kafka-down`.
+The site opens on the Live page (pages are described under [Screenshots](#screenshots)):
+
+- The Live page shows each vessel's latest position from the last 15 minutes and alerts from the last 24 hours, and refreshes every 30 seconds. Its forecast uses the newest `make train` model.
+- The Models page reads what `make train`, `make rolling`, and `make evaluate` saved.
+- The History page shows any day in `data/clean/` and needs only `make app`, not Kafka; its port stays need `make stays`.
+- The chat button (a free model on OpenRouter, answering only from `docs/CHAT_CONTEXT.md`) needs `OPENROUTER_API_KEY` in `.env` (see `.env.example`).
+- Times are New York time. NOAA files are UTC days, so the last 4-5 hours of a day are empty unless the next day is also downloaded.
+- The first `make stream` downloads the Spark Kafka connector, so it takes a minute to start. Stop each command with Ctrl+C, and the broker with `make kafka-down`.
 
 Live history: `make stream` also stores every live report and, every hour, merges them into one file per day in `data/live/history/`, cleaned like the NOAA history; it also deletes serving positions older than 2 days and alerts older than 3 (`stream` in `config.yaml`). Off-route reports appear once `make offroute` has written the ship lanes. `make compact` does the same once, for when the stream is not running.
 
-## Replay
+### Replay
 
 Replay sends days from `data/clean/` through the same Kafka topic and Spark job as the live feed, with their original timestamps, at an accelerated speed. It is the demo fallback when the live feed is quiet, and the test bed for the streaming detectors. Run one source at a time:
 
@@ -82,9 +169,9 @@ On the Live page, **Replay** shows the latest 15 minutes before the newest repla
 
 `make live-probe [DURATION=120] [BOX="LAT_MIN LAT_MAX LON_MIN LON_MAX"]` listens to the live feed without Kafka and saves the raw messages to `data/live_sample/`, which is useful for checking the feed and the API key.
 
-## Public demo link
+### Public demo link
 
-The live dashboard is hosted at https://vessel-watch.northcentralus.cloudapp.azure.com on one Azure VM that runs Kafka, the live producer, the streaming job, and the dashboard. Setup and upkeep are in [docs/DEPLOY.md](docs/DEPLOY.md).
+The live dashboard is hosted at https://vessel-watch.northcentralus.cloudapp.azure.com on one Azure VM that runs Kafka, the live producer, the streaming job, and the dashboard (when the VM is on). Setup and upkeep are in [docs/DEPLOY.md](docs/DEPLOY.md).
 
 For a temporary link from the laptop instead: with the live dashboard running, `make tunnel` (needs `brew install cloudflared`) opens a [Cloudflare Quick Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/) to `localhost:8501` and prints a public `https://<random>.trycloudflare.com` URL. No Cloudflare account is needed.
 
@@ -92,6 +179,6 @@ For a temporary link from the laptop instead: with the live dashboard running, `
 - The URL changes every time the tunnel restarts, so share the new one each time.
 - Anyone with the URL can view the dashboard. Only the dashboard is exposed, not Kafka.
 
-## Configuration
+### Configuration
 
 Paths, topic names, the harbor bounding box, cleaning and gap thresholds, and dashboard settings live in `config.yaml`. The thresholds were calibrated from the data profile and the sampled history; the definitions, and how each value was chosen, are in section 3 of the plan.
