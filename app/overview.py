@@ -101,6 +101,14 @@ digraph {
 """
 
 area = f"about {north_km:.0f} by {east_km:.0f} km"
+# AISStream closed on December 31, 2026: on the server, the simulation took the live producer's place.
+sim = cfg["simulation"]
+pace = ("in real time, so the Live page's clock shows the real time of day on a past date" if sim["speed"] == 1
+        else f"{sim['speed']:g} times faster than real time")
+SIMULATION = "" if not sim["enabled"] else f"""
+- **Simulation:** AISStream closed on December 31, 2026, so on the server a simulation now takes the live
+  producer's place: it plays the clean history in a loop through the same topic and streaming job
+  (`make simulate`), {pace}."""
 bullets(f"""
 Ships broadcast their position, speed, and course every few seconds to few minutes over AIS (the Automatic
 Identification System). Vessel Watch collects these reports for New York Harbor and its approaches from two sources,
@@ -136,7 +144,7 @@ st.caption("""
 how_to_read(f"""
 - **Live:** a producer reads AISStream over a WebSocket and sends each message to the Kafka topic
   `{cfg['kafka']['topic_raw']}`, keyed by the vessel's MMSI (its radio ID), so each vessel's reports stay in order
-  on one of {cfg['kafka']['partitions']} partitions.
+  on one of {cfg['kafka']['partitions']} partitions.{SIMULATION}
 - **Streaming:** one Spark Structured Streaming job reads the topic every {cfg['stream']['trigger_seconds']} s,
   cleans the reports, runs both detectors, and writes positions and alerts to Parquet. It also keeps every live
   report as history, compacted once an hour into one file per day.

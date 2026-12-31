@@ -18,5 +18,6 @@ def load_config(path: Path = CONFIG_PATH) -> dict[str, Any]:
 
 
 def serving_dir(cfg: dict[str, Any], run: str) -> Path:
-    """Folder for a stream run's outputs (positions, gap_events, minute_counts): live or replay."""
+    """Folder for a stream run's outputs (positions, gap_events, minute_counts): live, or replay (also the
+    simulation's)."""
     return cfg["paths"]["serving"] if run == "live" else cfg["paths"]["replay_serving"]

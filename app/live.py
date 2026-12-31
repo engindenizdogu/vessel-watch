@@ -1,4 +1,5 @@
-"""Live page: each vessel's latest position from the live feed or a replay (serving Parquet), refreshed on a timer."""
+"""Live page: each vessel's latest position from the live feed or a replay (serving Parquet), refreshed on a timer.
+Since AISStream closed (config `simulation`), it shows the simulation, a replay that runs in a loop, instead."""
 
 from datetime import datetime, time, timedelta
 
@@ -22,6 +23,8 @@ dash = cfg["dashboard"]
 GLOB = parquet_glob(cfg["paths"]["positions"])
 REPLAY = cfg["paths"]["replay_serving"] / "positions"
 SERVING = {"Live": cfg["paths"]["serving"], "Replay": cfg["paths"]["replay_serving"]}
+SIM = cfg["simulation"]
+PACE = "in real time" if SIM["speed"] == 1 else f"{SIM['speed']:g} times faster than real time"
 SPOTS = load_shutdown_spots(cfg["paths"]["shutdown_spots"])
 RATES = gate_rates(cfg["paths"]["crossings_hourly"], cfg["gates"]["target"]["groups"])
 GATES = gate_overlay(cfg["gates"]["lines"], RATES, cfg["gates"]["target"]["gate"])
@@ -33,7 +36,12 @@ PER_DAY = f" (about {target.iloc[0]:.0f} cargo ships and tankers a day)" if len(
 
 def map_notes(feed: str) -> None:
     """Under the map: where the positions come from (keeps the AISStream attribution) and what the gates are."""
-    source = "[AISStream](https://aisstream.io/)" if feed == "Live" else "a replay of NOAA history through the same pipeline"
+    if feed == "Live":
+        source = "[AISStream](https://aisstream.io/)"
+    elif SIM["enabled"]:
+        source = f"the simulation: past NOAA days played {PACE} through the same Kafka topic and Spark job"
+    else:
+        source = "a replay of NOAA history through the same pipeline"
     st.caption(
         f"""
 - Positions from {source}: each vessel at its latest report from the last {dash['recent_minutes']} minutes,
@@ -46,11 +54,12 @@ def map_notes(feed: str) -> None:
 
 
 def controls() -> tuple[str, bool, DeltaGenerator, DeltaGenerator]:
-    """The Feed switch (only where a replay has written data, so never on the public server, which runs the live
-    feed only) and the shutdown spot switch, with two slots for the counts beside them."""
-    if latest_report_time(REPLAY) is None:
+    """The Feed switch (only where a replay has written data and the live feed is on, so never on the public
+    server) and the shutdown spot switch, with two slots for the counts beside them. The simulation shows the
+    replay feed only."""
+    if SIM["enabled"] or latest_report_time(REPLAY) is None:
         c2, c3, c4 = st.columns([1, 1, 1.3], vertical_alignment="center")
-        feed = "Live"
+        feed = "Replay" if SIM["enabled"] else "Live"
     else:
         c1, c2, c3, c4 = st.columns([1.3, 1, 1, 1.3], vertical_alignment="center")
         feed = c1.radio(
@@ -215,12 +224,17 @@ def live_page() -> None:
         now = pd.Timestamp.now(tz="UTC").tz_localize(None).floor(f"{dash['refresh_seconds']}s").to_pydatetime()
         glob, as_of, hint = GLOB, now, "`make live` and `make stream`"
     else:
-        glob, as_of, hint = parquet_glob(REPLAY), latest_report_time(REPLAY), "`make stream RUN=replay` and `make replay`"
+        run = ("`make stream RUN=simulate` and `make simulate`" if SIM["enabled"]
+               else "`make stream RUN=replay` and `make replay`")
+        glob, as_of, hint = parquet_glob(REPLAY), latest_report_time(REPLAY), run
     df = positions_at(glob, minutes, as_of) if as_of else pd.DataFrame()
     if df.empty:
         if feed == "Live":
             st.info(f"No vessel reports in the last {minutes} minutes: the live feed may be briefly down. The page "
                     f"refreshes every {dash['refresh_seconds']} s.")
+        elif SIM["enabled"]:
+            st.info(f"No simulated reports yet: the simulation may be restarting. The page refreshes every "
+                    f"{dash['refresh_seconds']} s.")
         else:
             st.info("No replayed reports in this view yet.")
         st.caption(f"Running the pipeline yourself? This needs {hint}.")
@@ -230,7 +244,8 @@ def live_page() -> None:
         return
     count1.metric(f"Vessels (last {minutes} min)", len(df))
     latest = df["ts"].max().tz_localize("UTC").tz_convert(dash["timezone"])
-    count2.metric("Latest report", latest.strftime("%H:%M:%S %Z" if feed == "Live" else "%b %d, %H:%M %Z"))
+    count2.metric("Latest report", latest.strftime("%H:%M:%S %Z" if feed == "Live" else "%b %d %Y, %H:%M"),
+                  help=None if feed == "Live" else f"Replayed NOAA time, New York time ({latest:%Z})")
 
     # Sections below the map, in page order; the alert switch is read before the map draws its rings.
     map_box, forecast_box, alert_box = st.container(), st.container(), st.container()

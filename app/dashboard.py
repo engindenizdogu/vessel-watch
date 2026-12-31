@@ -24,7 +24,8 @@ lon = f"{chart_degrees(box['lon_min'], 'E', 'W')} to {chart_degrees(box['lon_max
 # colors are fixed, so it reads the same in the light and dark themes. The map's own Fullscreen button (Streamlit
 # shows it above the map on hover only) is pinned inside the map under its zoom buttons, and both are white with
 # dark icons in either theme, since the base map is always light. The assistant's button (app/chat.py) is pinned to
-# the bottom right of the window on every page, and its window is widened to fit a conversation.
+# the bottom right of the window on every page, and its window is widened to fit a conversation. The notice that the
+# site runs the simulation is an amber strip under the masthead, readable in both themes.
 st.html(f"""<style>
 [data-testid="stMainBlockContainer"] {{
     max-width: {cfg["dashboard"]["page_max_width_px"]}px; margin: 0 auto;
@@ -78,6 +79,12 @@ st.html(f"""<style>
 .st-key-chat_widget button {{ box-shadow: 0 4px 14px rgba(18, 48, 77, 0.3); }}
 [data-testid="stPopoverBody"]:has(.st-key-chat_window) {{ width: min(26rem, calc(100vw - 2rem)); max-width: none; }}
 @media (max-width: 640px) {{ .st-key-chat_widget {{ right: 1rem; bottom: 1rem; }} }}
+.st-key-closure_notice {{
+    background: rgba(214, 150, 30, 0.14); border-left: 4px solid #d6961e; border-radius: 0 0.4rem 0.4rem 0;
+    padding: 0.6rem 1rem;
+}}
+.st-key-closure_notice [data-testid="stMarkdownContainer"] {{ margin-bottom: 0; }}  /* cancels the paragraph's margin */
+.st-key-closure_notice p {{ margin: 0; font-size: 0.95rem; line-height: 1.5; }}
 </style>""")
 st.html(f"""<div class="vw-mast">
   <div>
@@ -88,6 +95,11 @@ st.html(f"""<div class="vw-mast">
   <div class="vw-block"><b>New York Harbor and approaches</b><br>{lat}<br>{lon}</div>
 </div>
 <div class="vw-scale"></div>""")
+if cfg["simulation"]["enabled"]:
+    with st.container(key="closure_notice"):
+        st.markdown("Unfortunately, [AIS Stream has been closed on December 31, 2026](https://aisstream.io/). This "
+                    "website now has a simulated version using past data, but the live stream code is still in the "
+                    "[repo](https://github.com/engindenizdogu/vessel-watch).")
 
 overview = st.Page("overview.py", title="Overview", icon=":material/explore:")
 live = st.Page("live.py", title="Live", icon=":material/sensors:", default=True)  # opens first; Overview is left of it
