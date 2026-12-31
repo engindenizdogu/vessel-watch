@@ -1,6 +1,6 @@
 # Hosting the Live Demo on Azure
 
-How to run the live side of the project (Kafka, the live producer, the streaming job, and the dashboard) on one Azure VM with a stable HTTPS address. Batch jobs and training stay on the laptop.
+How to run the live side of the project (Kafka, the live producer, the streaming job, and the dashboard) on one Azure VM with a stable HTTPS address. Batch jobs and training stay on the laptop. AISStream closed on December 31, 2026: since then the server runs the simulation producer in place of the live producer (step 8).
 
 The demo runs at https://vessel-watch.northcentralus.cloudapp.azure.com (first deployed Nov 12, 2026, on a Standard_B2s VM in North Central US). Steps 1 to 6 were run once for that deployment and corrected from what happened; step 7 (memory check) read 2.7 GB used, 1.1 GB available, and 0.3 GB of swap shortly after a restart on Nov 12, and is to be repeated after a day of running.
 
@@ -176,6 +176,37 @@ ps -eo args | grep -o -- '-Xmx[0-9a-zA-Z]*'  # heap limits in effect: expect 153
 B2s is enough if "available" in `free -h` stays above about 500 MB and the server is not actively swapping (`vmstat 5 3`: the `si` and `so` columns at or near 0; some swap in use is normal). If not, resize to B2ms (8 GB) in the portal under the VM's Size page; it only needs a restart.
 
 For reference, the laptop measurement on Nov 11, before the memory caps, was about 3.5 GB in total: Spark 1.9 GB, Kafka 1.1 GB, the dashboard 0.2 GB. The caps are Kafka's 512 MB heap in `docker-compose.yml` and `stream.driver_memory` in `config.yaml`.
+
+## 8. Switch to the simulation (AISStream closed on Dec 31, 2026)
+
+AISStream closed on December 31, 2026, so the live producer has nothing to read. The site keeps running on a simulation instead: a producer (`make simulate`) plays the clean NOAA days in a loop, in real time, and the stream reads them as a replay run that never ends (`make stream RUN=simulate`). With `simulation.enabled: true` in `config.yaml` (the default since the switch), the dashboard shows the simulation and a notice on every page. Not run on the server yet; checked on the laptop on Dec 30, 2026.
+
+On the server, in `~/vessel-watch`:
+
+```bash
+git pull
+sudo systemctl disable --now vessel-live vessel-stream
+make compact   # merges the live feed's last reports into live history (the simulate run does not compact)
+```
+
+Paste the `unit()` function from step 5, then replace the stream service and add the simulation producer:
+
+```bash
+unit stream "stream RUN=simulate" "vessel-kafka.service" "Restart=always
+RestartSec=15"
+unit simulate simulate "vessel-kafka.service" "Restart=always
+RestartSec=15"
+sudo systemctl daemon-reload
+sudo systemctl enable --now vessel-stream vessel-simulate
+sudo systemctl restart vessel-app
+```
+
+After two or three minutes the Live page shows vessels again, with the simulated date beside the real time of day. Check with `sudo journalctl -u vessel-simulate -n 5` (one line per simulated day) and `find data/serving/replay/positions -name '*.parquet' -mmin -5 | wc -l`. The simulation producer replaces the live producer, so memory use should stay as in step 7; check `free -h` once.
+
+- **Restarts:** a restarted `vessel-simulate` picks up where its wall-clock schedule is, so nothing needs doing. A restarted `vessel-stream` clears `data/serving/replay/` and starts over from the next message, so the map is empty for a minute or two and the alert feed fills up again over the next hours.
+- **The cycle starts over** after all 417 clean days, on Feb 20, 2028 (from `simulation.start`, Dec 30, 2026, at real time). Event time then goes back to the oldest day, and the stream would drop every report as late: `sudo systemctl restart vessel-stream` then. Adding clean days (rsync) changes the schedule too: restart `vessel-simulate` and then `vessel-stream`.
+- **Old outputs:** the simulate run deletes its serving days older than `stream.serving_days` and `stream.alert_serving_days`, counted back from the newest simulated day. The live run's last outputs in `data/serving/` and its checkpoints are left as they are, for switching back.
+- **Switching back** (if a live feed returns): set `simulation.enabled: false`, then `sudo systemctl disable --now vessel-simulate vessel-stream`, recreate the stream unit with `unit stream stream ...` as in step 5, and `sudo systemctl enable --now vessel-live vessel-stream` and `restart vessel-app`.
 
 ## Day to day
 

@@ -13,6 +13,7 @@ from app.charts import (
     takeaway, test_block_chart,
 )
 from app.forecasts import all_models, forecast_data, forecast_model
+from app.queries import latest_report_time
 from models.forecast import MODEL_NAMES, TOD, poisson_range, range_coverage, rolling_summary, tide_effect
 from pipeline.config import load_config
 
@@ -341,8 +342,11 @@ def forecast_tab() -> None:
     else:
         st.info("This model was saved before feature importance was stored. Run `make train` to see it.")
 
-    st.subheader(f"On the live feed, last {LIVE_DAYS} days")
     now = datetime.now(timezone.utc).replace(tzinfo=None, minute=0, second=0, microsecond=0)
+    last_live = latest_report_time(cfg["paths"]["live_history"]) if cfg["simulation"]["enabled"] else None
+    if last_live:  # AISStream closed: the feed's last days
+        now = last_live.replace(minute=0, second=0, microsecond=0)
+    st.subheader(f"On the live feed, last {LIVE_DAYS} days" + (" before it closed" if last_live else ""))
     window, known = forecast_data("Live", now, bin_hours, LIVE_DAYS * 24, kind)
     past = window[~window["future"]].dropna(subset=["actual"])
     if past.empty:

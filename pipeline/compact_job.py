@@ -68,6 +68,16 @@ def prune_serving(folder: Path, today: date, keep_days: int) -> list[date]:
     return old
 
 
+def prune_outputs(serving: Path, today: date, s: dict[str, Any]) -> None:
+    """Delete a stream run's serving days before the kept window, counted back from `today` (the newest simulated
+    day on the simulation): positions older than `serving_days`, the alert outputs older than `alert_serving_days`."""
+    for name, keep in [("positions", s["serving_days"]), ("gap_events", s["alert_serving_days"]),
+                       ("minute_counts", s["alert_serving_days"]), ("offroute", s["alert_serving_days"])]:
+        deleted = prune_serving(serving / name, today, keep)
+        if deleted:
+            print(f"deleted serving {name} days: {', '.join(map(str, deleted))}")
+
+
 def compact(spark: SparkSession, cfg: dict[str, Any], today: date) -> None:
     """Compact every day waiting in incoming into history, then trim serving days before the kept window."""
     spark.conf.set("spark.sql.sources.partitionOverwriteMode", "dynamic")
@@ -78,12 +88,7 @@ def compact(spark: SparkSession, cfg: dict[str, Any], today: date) -> None:
             rows = compact_day(spark, cfg, files, day, paths["live_history"])
             delete_files(files)
             print(f"{day}: live history now {rows:,} reports")
-    s = cfg["stream"]
-    for name, keep in [("positions", s["serving_days"]), ("gap_events", s["alert_serving_days"]),
-                       ("minute_counts", s["alert_serving_days"]), ("offroute", s["alert_serving_days"])]:
-        deleted = prune_serving(paths["serving"] / name, today, keep)
-        if deleted:
-            print(f"deleted serving {name} days: {', '.join(map(str, deleted))}")
+    prune_outputs(paths["serving"], today, cfg["stream"])
 
 
 def main() -> None:

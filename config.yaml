@@ -134,6 +134,15 @@ live:
   url: wss://stream.aisstream.io/v0/stream
   api_key_env: AISSTREAM_API_KEY
 
+# AISStream closed on December 31, 2026 (https://aisstream.io/), so the public site runs a simulation instead:
+# `make simulate` plays the clean NOAA days through the same topic into `make stream RUN=simulate`, in a loop.
+simulation:
+  enabled: true                  # the dashboard shows the simulation (replay serving) with a notice; false: the live feed
+  speed: 1                       # event time runs this many times faster than wall time; at 1 the simulated clock shows
+                                 # the real time of day (UTC), on a past date
+  start: 2026-12-30              # at 00:00 UTC on this day the simulation was at the start of the oldest clean day; from
+                                 # there it plays every clean day in date order and then starts over (keep it in the past)
+
 # New York Harbor and approaches. Checked Nov 6 on 58 days: ships enter and leave through the offshore lanes at
 # the south-east corner, 8-15 km before the sea entrance gate, so gate counts are complete; reception does not
 # drop near the edges (moving Class A: median 70 s between reports within 2 km of an edge, 67 s inside).

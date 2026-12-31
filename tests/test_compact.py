@@ -2,7 +2,7 @@ from datetime import date
 
 import pandas as pd
 
-from pipeline.compact_job import compact_day, delete_files, prune_serving
+from pipeline.compact_job import compact_day, delete_files, prune_outputs, prune_serving
 from pipeline.config import load_config
 
 CFG = load_config()
@@ -54,3 +54,13 @@ def test_prune_serving_keeps_recent_days(tmp_path):
         (tmp_path / f"date={d}").mkdir()
     assert prune_serving(tmp_path, date(2026, 11, 6), keep_days=2) == [date(2026, 11, 3)]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["date=2026-11-05", "date=2026-11-06"]
+
+
+def test_prune_outputs_keeps_positions_shorter_than_alerts(tmp_path):
+    days = ("2023-03-06", "2023-03-07", "2023-03-08", "2023-03-09")  # a simulation's days: counted from the newest
+    for name in ("positions", "gap_events", "minute_counts", "offroute"):
+        for d in days:
+            (tmp_path / name / f"date={d}").mkdir(parents=True)
+    prune_outputs(tmp_path, date(2023, 3, 9), {"serving_days": 2, "alert_serving_days": 3})
+    assert sorted(p.name for p in (tmp_path / "positions").iterdir()) == ["date=2023-03-08", "date=2023-03-09"]
+    assert len(list((tmp_path / "gap_events").iterdir())) == 3

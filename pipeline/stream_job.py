@@ -15,7 +15,9 @@ function; they use `stream.shuffle_partitions` state partitions and keep their s
 
 Live and replay share the topic, so each run keeps only its own era by event time: live keeps reports from
 the last `stream.live_max_age_days`, replay keeps older ones. A replay run starts fresh each time and reads
-only messages produced after it starts.
+only messages produced after it starts. A simulate run (the public site since AISStream closed, fed by
+`make simulate`) is a replay run that never ends, so it also deletes its old serving days, like the live run's
+compaction, counted back from the newest simulated day.
 """
 
 import argparse
@@ -36,7 +38,7 @@ from pyspark.sql.types import DoubleType, IntegerType, LongType, StringType, Str
 from models.gaps import GAP_SCHEMA, REPORT_COLUMNS, STATE_SCHEMA, track_gaps
 from models.offroute import flag_offroute
 from pipeline.clean import stateless_steps
-from pipeline.compact_job import compact
+from pipeline.compact_job import compact, partition_days, prune_outputs
 from pipeline.config import load_config, serving_dir
 from pipeline.spark import get_spark
 
@@ -69,7 +71,8 @@ def parse_raw(kafka_df: DataFrame) -> DataFrame:
 
 
 def keep_run(positions: DataFrame, run: str, live_max_age_days: int) -> DataFrame:
-    """Keep the reports that belong to `run`: live keeps the last `live_max_age_days` days, replay older ones."""
+    """Keep the reports that belong to `run`: live keeps the last `live_max_age_days` days, replay and simulate
+    older ones."""
     recent = F.col("ts") >= F.expr(f"current_timestamp() - INTERVAL {live_max_age_days} DAYS")
     return positions.where(recent if run == "live" else ~recent)
 
@@ -168,9 +171,21 @@ def compact_every(spark: SparkSession, cfg: dict[str, Any], minutes: int) -> Non
         time.sleep(minutes * 60)
 
 
+def prune_every(cfg: dict[str, Any], serving: Path, minutes: int) -> None:
+    """Simulation: every `minutes`, delete serving days before the kept window, counted back from the newest
+    simulated day (the positions' newest date folder); a failed run is logged and retried."""
+    while True:
+        time.sleep(minutes * 60)
+        try:
+            if days := partition_days(serving / "positions"):
+                prune_outputs(serving, max(days), cfg["stream"])
+        except OSError as e:
+            print(f"pruning serving days failed, retrying in {minutes} min: {e}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run", default="live", choices=["live", "replay"],
+    parser.add_argument("--run", default="live", choices=["live", "replay", "simulate"],
                         help="which producer is feeding the topic; each run gets its own checkpoint")
     args = parser.parse_args()
 
@@ -184,7 +199,7 @@ def main() -> None:
         # restarts batch ids at 0, and Spark skips batches that an output's old _spark_metadata already lists.
         for folder in (out, *checkpoints.values()):
             shutil.rmtree(folder, ignore_errors=True)
-        print(f"Replay run: cleared {out} and its checkpoints")
+        print(f"{args.run.capitalize()} run: cleared {out} and its checkpoints")
 
     spark = get_spark(
         cfg, "vessel-watch-stream", packages=[cfg["kafka"]["spark_package"]], driver_memory=s["driver_memory"],
@@ -231,6 +246,9 @@ def main() -> None:
         print(f"Live history: {cfg['kafka']['topic_raw']} -> {paths['live_incoming']} (from the earliest message Kafka keeps)")
         threading.Thread(target=compact_every, args=(spark, cfg, s["compact_minutes"]), daemon=True).start()
         print(f"Compacting live history into {paths['live_history']} every {s['compact_minutes']} min")
+    elif args.run == "simulate":
+        threading.Thread(target=prune_every, args=(cfg, out, s["compact_minutes"]), daemon=True).start()
+        print(f"Deleting old serving days every {s['compact_minutes']} min; reading what make simulate sends")
     else:
         # A query's first progress means its start offsets are fixed.
         while any(q.isActive and q.lastProgress is None for q in queries):

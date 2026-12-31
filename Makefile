@@ -2,7 +2,7 @@
 KAFKA_TOPICS = docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092
 APP_PORT = 8501
 
-.PHONY: env kafka-up kafka-down test live-probe live replay stream app tunnel clean-data profile download history gaps gates stays tides baseline train rolling score-live evaluate offroute compact
+.PHONY: env kafka-up kafka-down test live-probe live replay simulate stream app tunnel clean-data profile download history gaps gates stays tides baseline train rolling score-live evaluate offroute compact
 
 env:
 	uv sync
@@ -29,6 +29,12 @@ live:
 replay:
 	uv run python -m ingest.replay --start $(START) $(if $(END),--end $(END)) $(if $(SPEED),--speed $(SPEED))
 
+# The public site since AISStream closed (Dec 31, 2026): every clean day to ais.raw in a loop, on a wall-clock
+# schedule (config `simulation`); read by `make stream RUN=simulate`.
+simulate:
+	uv run python -m ingest.simulate
+
+# RUN=live (default), replay, or simulate.
 stream:
 	uv run python -m pipeline.stream_job --run $(or $(RUN),live)
 

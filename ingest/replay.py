@@ -53,14 +53,17 @@ def count_reports(clean: Path, start: date, end: date) -> int:
         ).fetchall()[0][0]
 
 
-def read_reports(clean: Path, start: date, end: date, batch_rows: int = 100_000) -> Iterator[dict[str, Any]]:
-    """Clean reports from `start` to `end` (dates inclusive) in the shared schema, oldest first."""
+def read_reports(
+    clean: Path, start: date, end: date, since: datetime | None = None, batch_rows: int = 100_000,
+) -> Iterator[dict[str, Any]]:
+    """Clean reports from `start` to `end` (dates inclusive) in the shared schema, oldest first; with `since`
+    (naive UTC), only those at or after it."""
     columns = ", ".join(RAW_SCHEMA.fieldNames())
     with duckdb.connect() as con:
         reader = con.sql(
             f"select {columns} from read_parquet('{clean}/date=*/*.parquet', hive_partitioning = true) "
-            "where date between ? and ? order by ts, mmsi",
-            params=[start, end],
+            "where date between ? and ? and ts >= ? order by ts, mmsi",
+            params=[start, end, since or datetime.combine(start, datetime.min.time())],
         ).to_arrow_reader(batch_rows)
         for batch in reader:
             yield from batch.to_pylist()

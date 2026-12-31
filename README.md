@@ -10,6 +10,8 @@ I built it as my course project for AAI 627 Big Data Analytics for Engineering D
 
 **Live demo:** https://vessel-watch.northcentralus.cloudapp.azure.com. It runs on a small Azure VM that may be switched off; the screenshots below show the site in December 2026.
 
+**The live feed has closed.** [AISStream](https://aisstream.io/), the free live AIS feed, closed on December 31, 2026. Since then the site runs a simulation: the cleaned NOAA days play in a loop, in real time, through the same Kafka topic and streaming job (see [Simulation](#simulation)). The live producer's code is unchanged in `ingest/live_client.py`.
+
 ![The Live page: vessels in the harbor now, with alerts as red rings](docs/screenshots/live-map.png)
 
 ## Highlights
@@ -18,7 +20,7 @@ I built it as my course project for AAI 627 Big Data Analytics for Engineering D
 - **One code path for batch and streaming:** the archive and the live Kafka stream go through the same Spark cleaning code. Replaying two archived weeks through Kafka and the streaming job reproduced 1,405 of the batch job's 1,407 signal gaps.
 - **Forecast:** a random forest with NOAA tide predictions as an input forecasts arrivals per 3-hour period with an average error of 0.96 ships, 3% below the time-of-day average. That is at the noise floor: arrivals are random, so even if the forecasts were exactly right on average, chance alone would leave an error of about 0.97. It beat the time-of-day average in 6 of 7 held-out test blocks, and also on weeks of the live feed it never trained on.
 - **Anomaly detection without labels:** nobody records real anomalies, so the detectors are explainable rules, tested by planting anomalies in held-out days. They caught 95% of silences of 30 minutes or more and 78% of 2 km detours from the lanes. An isolation forest given the same number of alerts caught 0-4%.
-- **Deployed:** Kafka, the live producer, Spark Structured Streaming, and the dashboard run as four self-restarting services on one 2-CPU, 4 GB Azure VM, behind HTTPS.
+- **Deployed:** Kafka, the live producer (the simulation since AISStream closed), Spark Structured Streaming, and the dashboard run as four self-restarting services on one 2-CPU, 4 GB Azure VM, behind HTTPS.
 
 ## How it works
 
@@ -134,7 +136,7 @@ make clean-data                                  # clean every CSV in data/raw/ 
 
 ### Live dashboard
 
-Start the broker once, then run the other three in their own terminals and leave them running:
+AISStream closed on December 31, 2026, so `make live` no longer receives anything; run the [simulation](#simulation) instead. With the live feed, start the broker once, then run the other three in their own terminals and leave them running:
 
 ```
 make kafka-up      # start the Kafka broker (Docker) and create the ais.raw topic; returns when ready
@@ -166,6 +168,19 @@ make app                                       # Live page, Feed: Replay
 ```
 
 On the Live page, **Replay** shows the latest 15 minutes before the newest replayed report. A replay run reads only messages produced after it starts, so start it before `make replay`. The range must lie inside one block of consecutive clean days (`make replay` lists them otherwise), since pacing follows event time and would wait out the months between blocks. The stream keeps live and replayed reports apart by age (live keeps the last 8 days, replay anything older), so a later `make stream` on the live feed skips replayed messages still in the topic. Replaying 2023-02-24 at `SPEED=0` (237,808 reports, sent in about 3 s) gave serving rows identical to `data/clean/`. For the gap detector use `SPEED=3600` or slower: at full speed the three Kafka partitions can drift more than the 2-minute watermark apart in event time, and late reports are dropped (the stream prints how many). Replaying 2023-02-24 to 2023-03-09 at 3600x (3.0 M reports, 6 minutes) reproduced 1,405 of the 1,407 batch gaps exactly; the other 2 would have fired after the data ended.
+
+### Simulation
+
+Since AISStream closed, the public site plays the cleaned history through the pipeline without end, in place of the live feed:
+
+```
+make kafka-up
+make stream RUN=simulate   # a replay run that never ends: clears data/serving/replay/, and every hour deletes serving days older than the kept window
+make simulate              # every day in data/clean/, in date order, in a loop (config `simulation`)
+make app                   # the Live page shows the simulation, with a notice on every page
+```
+
+`make simulate` follows a wall-clock schedule: from 00:00 UTC on `simulation.start`, it plays every clean day back to back at `simulation.speed` (1: real time), skipping the months between sampled blocks, so the Live page's clock shows the real time of day on a past date. A restarted producer picks up where the schedule is, so the stream never sees event time go back, except when the cycle starts over (417 days at real time): restart the stream then. Set `simulation.enabled: false` to show the live feed and its Feed switch again. Checked on the laptop on December 30, 2026: positions reached the Live page about two minutes after starting the stream and the producer, with the forecast for the simulated day.
 
 `make live-probe [DURATION=120] [BOX="LAT_MIN LAT_MAX LON_MIN LON_MAX"]` listens to the live feed without Kafka and saves the raw messages to `data/live_sample/`, which is useful for checking the feed and the API key.
 
