@@ -179,7 +179,7 @@ For reference, the laptop measurement on Nov 11, before the memory caps, was abo
 
 ## 8. Switch to the simulation (AISStream closed on Dec 31, 2026)
 
-AISStream closed on December 31, 2026, so the live producer has nothing to read. The site keeps running on a simulation instead: a producer (`make simulate`) plays the clean NOAA days in a loop, in real time, and the stream reads them as a replay run that never ends (`make stream RUN=simulate`). With `simulation.enabled: true` in `config.yaml` (the default since the switch), the dashboard shows the simulation and a notice on every page. Not run on the server yet; checked on the laptop on Dec 30, 2026.
+AISStream closed on December 31, 2026, so the live producer has nothing to read. The site keeps running on a simulation instead: a producer (`make simulate`) plays the clean NOAA days in a loop, in real time, and the stream reads them as a replay run that never ends (`make stream RUN=simulate`). With `simulation.enabled: true` in `config.yaml` (the default since the switch), the dashboard shows the simulation and a notice on every page. Switched on the server on Dec 31, 2026, at 03:52 UTC.
 
 On the server, in `~/vessel-watch`:
 
@@ -201,10 +201,35 @@ sudo systemctl enable --now vessel-stream vessel-simulate
 sudo systemctl restart vessel-app
 ```
 
-After two or three minutes the Live page shows vessels again, with the simulated date beside the real time of day. Check with `sudo journalctl -u vessel-simulate -n 5` (one line per simulated day) and `find data/serving/replay/positions -name '*.parquet' -mmin -5 | wc -l`. The simulation producer replaces the live producer, so memory use should stay as in step 7; check `free -h` once.
+After two or three minutes the Live page shows vessels again, with the simulated date beside the real time of day. Check with `sudo journalctl -u vessel-simulate -n 5` (one line per simulated day) and `find data/serving/replay/positions -name '*.parquet' -mmin -5 | wc -l`. On the first start, positions arrived within two minutes, and `free -h` read 778 MB available with 439 MB of swap in use (the simulation producer takes about 190 MB, more than the live producer did).
 
-- **Restarts:** a restarted `vessel-simulate` picks up where its wall-clock schedule is, so nothing needs doing. A restarted `vessel-stream` clears `data/serving/replay/` and starts over from the next message, so the map is empty for a minute or two and the alert feed fills up again over the next hours.
-- **The cycle starts over** after all 417 clean days, on Feb 20, 2028 (from `simulation.start`, Dec 30, 2026, at real time). Event time then goes back to the oldest day, and the stream would drop every report as late: `sudo systemctl restart vessel-stream` then. Adding clean days (rsync) changes the schedule too: restart `vessel-simulate` and then `vessel-stream`.
+**Daily reset.** The Live page's clock is the newest simulated report, so if the pipeline stops, the map stays frozen with no warning: Kafka's container has no restart policy, and the stream can stall under memory pressure. Since the site is a demo, a timer restarts the pipeline every day at 4 AM New York time instead of watching for that:
+
+```bash
+sudo tee /etc/systemd/system/vessel-reset.service >/dev/null <<'EOF'
+[Unit]
+Description=vessel-watch daily reset of the simulation
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl restart vessel-kafka vessel-stream vessel-simulate
+EOF
+sudo tee /etc/systemd/system/vessel-reset.timer >/dev/null <<'EOF'
+[Unit]
+Description=vessel-watch daily reset at 4 AM New York time
+[Timer]
+OnCalendar=*-*-* 04:00:00 America/New_York
+[Install]
+WantedBy=timers.target
+EOF
+sudo systemctl daemon-reload
+sudo systemctl enable --now vessel-reset.timer
+systemctl list-timers vessel-reset.timer --no-pager   # NEXT: the coming 4 AM New York time
+```
+
+Restarting `vessel-kafka` reruns `make kafka-up`, which starts the container only if it is down and leaves a running broker alone; the stream and the producer start after it, since their units are ordered after `vessel-kafka`. Each reset empties the map for a minute or two and starts the alert feed over. To reset by hand: `sudo systemctl start vessel-reset`.
+
+- **Restarts:** a restarted `vessel-simulate` picks up where its wall-clock schedule is, so nothing needs doing. A restarted `vessel-stream` (also at each daily reset) clears `data/serving/replay/` and starts over from the next message, so the map is empty for a minute or two and the alert feed fills up again over the next hours.
+- **The cycle starts over** after all 417 clean days, on Feb 20, 2028 (from `simulation.start`, Dec 30, 2026, at real time). Event time then goes back to the oldest day, and the stream would drop every report as late, so the map freezes at Dec 23, 2024 until the next daily reset restarts the stream (or `sudo systemctl restart vessel-stream`). Adding clean days (rsync) changes the schedule too: restart `vessel-simulate` and then `vessel-stream`.
 - **Old outputs:** the simulate run deletes its serving days older than `stream.serving_days` and `stream.alert_serving_days`, counted back from the newest simulated day. The live run's last outputs in `data/serving/` and its checkpoints are left as they are, for switching back.
 - **Switching back** (if a live feed returns): set `simulation.enabled: false`, then `sudo systemctl disable --now vessel-simulate vessel-stream`, recreate the stream unit with `unit stream stream ...` as in step 5, and `sudo systemctl enable --now vessel-live vessel-stream` and `restart vessel-app`.
 
